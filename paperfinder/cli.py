@@ -179,7 +179,8 @@ def cmd_search(cfg: Config, args) -> int:
 
 def cmd_serve(cfg: Config, args) -> int:
     from .webui import serve
-    serve(cfg, _project(cfg, args.project), port=args.port)
+    serve(cfg, _project(cfg, args.project), port=args.port,
+          open_browser=not args.no_open, autostart=not args.no_autostart)
     return 0
 
 
@@ -189,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Continuously find topic-relevant papers and feed GitRef. "
                     "Real API data only — no fallback, no demo data.")
     parser.add_argument("--config", help="path to paperfinder.toml")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")  # no command = autostart UI
 
     p = sub.add_parser("poll", help="poll all sources for new papers into the inbox")
     p.add_argument("--project")
@@ -224,12 +225,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limit", type=int, default=10)
     p.set_defaults(fn=cmd_search)
 
-    p = sub.add_parser("serve", help="local web UI (yellow-grey) for the inbox")
+    p = sub.add_parser("serve", help="autostart: live poll + local web UI "
+                       "(yellow-grey), opens in browser")
     p.add_argument("--project")
     p.add_argument("--port", type=int, default=7343)
+    p.add_argument("--no-open", action="store_true",
+                   help="do not open the browser automatically")
+    p.add_argument("--no-autostart", action="store_true",
+                   help="do not start a live poll on launch")
     p.set_defaults(fn=cmd_serve)
 
     args = parser.parse_args(argv)
+    if not getattr(args, "fn", None):
+        # Double-click / bare `paperfinder`: autostart poll + UI.
+        args = parser.parse_args((["--config", args.config] if args.config
+                                  else []) + ["serve"])
     cfg = load_config(args.config)
     return args.fn(cfg, args)
 

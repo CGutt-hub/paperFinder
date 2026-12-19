@@ -141,3 +141,39 @@ class TestParsers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAutostart(unittest.TestCase):
+    def test_poll_runner_no_double_poll_and_honest_error(self):
+        import threading, time
+        from paperfinder.engine import PollReport
+        from paperfinder.webui import PollRunner
+        gate = threading.Event(); calls = []
+        def slow_poll():
+            calls.append(1); gate.wait(5)
+            return PollReport(project="x", sources_ok=["crossref"])
+        runner = PollRunner(slow_poll)
+        self.assertTrue(runner.start())
+        self.assertFalse(runner.start())  # already running: no double poll
+        gate.set(); runner._thread.join(5)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(runner.snapshot()["state"], "done")
+        def boom():
+            raise RuntimeError("429 from source")
+        runner2 = PollRunner(boom); runner2.start(); runner2._thread.join(5)
+        snap = runner2.snapshot()
+        self.assertEqual(snap["state"], "error")
+        self.assertIn("429", snap["error"])  # shown, not papered over
+
+    def test_bare_invocation_defaults_to_serve_autostart(self):
+        from unittest import mock
+        from paperfinder import cli
+        seen = {}
+        def fake_serve(cfg, args):
+            seen.update(port=args.port, no_open=args.no_open,
+                        no_autostart=args.no_autostart)
+            return 0
+        with mock.patch.object(cli, "cmd_serve", fake_serve):
+            self.assertEqual(cli.main([]), 0)
+        self.assertEqual(seen, {"port": 7343, "no_open": False,
+                                "no_autostart": False})
