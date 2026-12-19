@@ -1,0 +1,238 @@
+"""paperFinder CLI: poll, review, accept/reject/snooze, status, doctor, serve.
+
+Honest by design: errors and empty results are shown as what they are.
+There is no demo/fallback mode.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import date, timedelta
+
+from .config import Config, Project, load_config
+from .engine import Engine
+from .http_client import HttpClient, SourceError
+from .models import Paper
+from .scoring import quadrant
+from .sources import make_adapters
+from .store import Store
+
+
+def _project(cfg: Config, name: str | None) -> Project:
+    if name:
+        for p in cfg.projects:
+            if p.name == name:
+                return p
+        raise SystemExit(f"unknown project {name!r}; known: {[p.name for p in cfg.projects]}")
+    return cfg.projects[0]
+
+
+def _card(identity: str, paper: Paper) -> str:
+    authors = ", ".join(paper.authors[:3]) + (" et al." if len(paper.authors) > 3 else "")
+    lines = [
+        f"{paper.title}",
+        f"  {authors} ({paper.year or 'n.d.'}) {paper.venue}",
+        f"  relevance={paper.relevance:.2f} corroboration={paper.corroboration:.1f} "
+        f"psi={paper.psi:.2f} [{quadrant(paper)}] topic={paper.topic}",
+        f"  sources={','.join(paper.sources)} doi={paper.doi or '-'} "
+        f"arxiv={paper.arxiv_id or '-'}",
+        f"  id={identity}",
+    ]
+    if paper.abstract:
+        lines.append(f"  {paper.abstract[:240]}…")
+    return "\n".join(lines)
+
+
+def cmd_poll(cfg: Config, args) -> int:
+    engine = Engine(cfg)
+    projects = [_project(cfg, args.project)] if args.project else cfg.projects
+    exit_code = 0
+    for project in projects:
+        report = engine.poll_project(project)
+        print(report.summary())
+        if report.total_failure:
+            exit_code = 1
+    return exit_code
+
+
+def cmd_inbox(cfg: Config, args) -> int:
+    store = Store(cfg.db_path)
+    project = _project(cfg, args.project)
+    items = store.inbox(project.name, state=args.state, limit=args.limit)
+    if not items:
+        print(f"Inbox empty for project {project.name!r} (state={args.state}). "
+              "Run `paperfinder poll` to fetch real papers.")
+        return 0
+    for identity, paper in items:
+        print(_card(identity, paper))
+        print()
+    print(f"{len(items)} paper(s). Accept: paperfinder accept <id>…  "
+          "Reject: paperfinder reject <id>…")
+    return 0
+
+
+def cmd_review(cfg: Config, args) -> int:
+    store = Store(cfg.db_path)
+    engine = Engine(cfg, store)
+    project = _project(cfg, args.project)
+    items = store.inbox(project.name, limit=args.limit)
+    if not items:
+        print("Nothing to review. Run `paperfinder poll` first.")
+        return 0
+    for identity, paper in items:
+        print(_card(identity, paper))
+        try:
+            choice = input("[a]ccept [r]eject [s]nooze [q]uit > ").strip().lower()
+        except EOFError:
+            print("\n(no input — stopping review, rest stays pending)")
+            break
+        if choice == "q":
+            break
+        if choice == "a":
+            added, skipped = engine.accept(project, [identity])
+            print(f"  -> GitRef: {added or 'duplicate, skipped'}")
+        elif choice == "r":
+            store.set_state(identity, "rejected")
+            print("  -> rejected (will not resurface)")
+        elif choice == "s":
+            store.set_state(identity, "snoozed")
+            print("  -> snoozed 14 days")
+        else:
+            print("  -> skipped, stays pending")
+    return 0
+
+
+def cmd_decide(cfg: Config, args, state: str) -> int:
+    store = Store(cfg.db_path)
+    project = _project(cfg, args.project)
+    if state == "accepted":
+        engine = Engine(cfg, store)
+        added, skipped = engine.accept(project, args.ids)
+        print(f"Added to {project.library}: {added}")
+        if skipped:
+            print(f"Skipped as duplicates: {skipped}")
+        return 0
+    missing = [i for i in args.ids if not store.set_state(i, state)]
+    print(f"{state}: {len(args.ids) - len(missing)} paper(s)")
+    if missing:
+        print(f"unknown ids: {missing}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_status(cfg: Config, args) -> int:
+    store = Store(cfg.db_path)
+    for project in cfg.projects:
+        counts = store.counts(project.name)
+        print(f"project {project.name!r} library={project.library} "
+              f"topics={[t.name for t in project.topics]}")
+        print(f"  inbox: {counts or 'empty'}")
+    print("recent runs:")
+    for run in store.recent_runs(12):
+        print(f"  {run['started_at']} {run['project']}/{run['topic']} "
+              f"{run['source']}: {run['status']} hits={run['hits']}"
+              + (f" error={run['error']}" if run["error"] else ""))
+    return 0
+
+
+def cmd_doctor(cfg: Config, args) -> int:
+    """Live-check every configured source with a tiny real query."""
+    http = HttpClient(contact_email=cfg.contact_email)
+    adapters = make_adapters(cfg.sources, http)
+    since = date.today() - timedelta(days=365)
+    failures = 0
+    for name, adapter in adapters.items():
+        try:
+            hits = adapter.search("embodied emotion", since, 1)
+            print(f"{name}: OK ({len(hits)} hit(s) for probe query)")
+        except SourceError as e:
+            failures += 1
+            print(f"{name}: ERROR {e.message}")
+    return 1 if failures == len(adapters) else 0
+
+
+def cmd_search(cfg: Config, args) -> int:
+    """One-off live search across sources; prints real hits, stores nothing."""
+    http = HttpClient(contact_email=cfg.contact_email)
+    adapters = make_adapters(cfg.sources, http)
+    since = date.today() - timedelta(days=args.days)
+    from .engine import dedupe
+    from .scoring import score_paper
+    collected: list[Paper] = []
+    for name, adapter in adapters.items():
+        try:
+            hits = adapter.search(args.query, since, args.limit)
+            print(f"{name}: {len(hits)} hit(s)", file=sys.stderr)
+            collected.extend(hits)
+        except SourceError as e:
+            print(f"{name}: ERROR {e.message}", file=sys.stderr)
+    for paper in dedupe(collected):
+        score_paper(paper, args.query)
+    for paper in sorted(collected, key=lambda p: -p.psi)[:args.limit]:
+        print(_card(paper.identity, paper))
+        print()
+    if not collected:
+        print("No hits from any source (or all sources failed — see above).")
+        return 1
+    return 0
+
+
+def cmd_serve(cfg: Config, args) -> int:
+    from .webui import serve
+    serve(cfg, _project(cfg, args.project), port=args.port)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="paperfinder",
+        description="Continuously find topic-relevant papers and feed GitRef. "
+                    "Real API data only — no fallback, no demo data.")
+    parser.add_argument("--config", help="path to paperfinder.toml")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("poll", help="poll all sources for new papers into the inbox")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_poll)
+
+    p = sub.add_parser("inbox", help="list inbox papers by Psi")
+    p.add_argument("--project")
+    p.add_argument("--state", default="pending")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(fn=cmd_inbox)
+
+    p = sub.add_parser("review", help="interactive accept/reject/snooze")
+    p.add_argument("--project")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(fn=cmd_review)
+
+    for name, state in [("accept", "accepted"), ("reject", "rejected"), ("snooze", "snoozed")]:
+        p = sub.add_parser(name, help=f"mark papers {state}")
+        p.add_argument("--project")
+        p.add_argument("ids", nargs="+")
+        p.set_defaults(fn=lambda cfg, args, s=state: cmd_decide(cfg, args, s))
+
+    p = sub.add_parser("status", help="inbox counts and recent poll runs")
+    p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("doctor", help="live-check all configured sources")
+    p.set_defaults(fn=cmd_doctor)
+
+    p = sub.add_parser("search", help="one-off live search, stores nothing")
+    p.add_argument("query")
+    p.add_argument("--days", type=int, default=365)
+    p.add_argument("--limit", type=int, default=10)
+    p.set_defaults(fn=cmd_search)
+
+    p = sub.add_parser("serve", help="local web UI (yellow-grey) for the inbox")
+    p.add_argument("--project")
+    p.add_argument("--port", type=int, default=7343)
+    p.set_defaults(fn=cmd_serve)
+
+    args = parser.parse_args(argv)
+    cfg = load_config(args.config)
+    return args.fn(cfg, args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
