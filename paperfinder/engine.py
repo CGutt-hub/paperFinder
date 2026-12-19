@@ -8,7 +8,7 @@ No fallback data: if every source fails, the run fails loudly.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
 from .config import Config, Project
@@ -87,7 +87,8 @@ class Engine:
     def __init__(self, config: Config, store: Store | None = None):
         self.config = config
         self.store = store or Store(config.db_path)
-        self.http = HttpClient(contact_email=config.contact_email)
+        self.http = HttpClient(contact_email=config.contact_email,
+                               api_keys=config.api_keys)
         self.adapters = make_adapters(config.sources, self.http)
 
     def poll_project(self, project: Project, today: date | None = None) -> PollReport:
@@ -95,15 +96,24 @@ class Engine:
         report = PollReport(project=project.name)
         library_entries = load_library(project.library)
         collected: list[Paper] = []
+        rate_limited: set[str] = set()  # circuit breaker for this poll
         for topic in project.topics:
             for source_name, adapter in self.adapters.items():
+                if source_name in rate_limited:
+                    continue  # already 429'd: don't hammer it per topic
                 wm = self.store.watermark(source_name, project.name, topic.name)
                 since = (date.fromisoformat(wm) - timedelta(days=OVERLAP_DAYS)) if wm \
                     else today - timedelta(days=self.config.lookback_days)
                 try:
                     hits = adapter.search(topic.query, since, self.config.limit_per_query)
                 except SourceError as e:
-                    report.source_errors[source_name] = e.message
+                    if e.rate_limited:
+                        rate_limited.add(source_name)
+                        report.source_errors[source_name] = (
+                            e.message + " Übrige Themen dieser Quelle wurden "
+                            "in diesem Lauf übersprungen.")
+                    else:
+                        report.source_errors[source_name] = e.message
                     self.store.log_run(project.name, source_name, topic.name,
                                        "error", 0, e.message)
                     continue
@@ -158,3 +168,24 @@ class Engine:
             state = "duplicate" if paper.title in skipped else "accepted"
             self.store.set_state(paper.identity, state)
         return added, skipped
+
+
+def autostart_cooldown(config: Config, store: Store, project_name: str,
+                       now: datetime | None = None) -> tuple[bool, str]:
+    """(blocked, message): opening the program must not mean a poll storm.
+    If the last poll is fresher than the cooldown, autostart skips and
+    says so honestly; a manual poll always runs."""
+    minutes = config.autostart_cooldown_minutes
+    if minutes <= 0:
+        return False, ""
+    last = store.last_run_at(project_name)
+    if last is None:
+        return False, ""
+    now = now or datetime.now(timezone.utc)
+    age_minutes = (now - last).total_seconds() / 60.0
+    if age_minutes >= minutes:
+        return False, ""
+    return True, (f"Zuletzt geprüft vor {age_minutes:.0f} Min — "
+                  f"Autostart-Poll übersprungen (Cooldown {minutes} Min, "
+                  "schont die API-Rate-Limits). "
+                  "„Jetzt erneut pollen“ startet trotzdem sofort.")

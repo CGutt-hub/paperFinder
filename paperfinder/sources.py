@@ -45,6 +45,8 @@ class OpenAlex:
         }
         if self.http.contact_email:
             params["mailto"] = self.http.contact_email
+        if self.http.api_keys.get("openalex"):
+            params["api_key"] = self.http.api_keys["openalex"]
         url = "https://api.openalex.org/works?" + urllib.parse.urlencode(params)
         data = self.http.get_json(self.name, url)
         papers = []
@@ -117,7 +119,8 @@ class SemanticScholar:
         }
         url = "https://api.semanticscholar.org/graph/v1/paper/search?" + urllib.parse.urlencode(params)
         headers = {}
-        key = os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "")
+        key = self.http.api_keys.get("semanticscholar") or \
+            os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "")
         if key:
             headers["x-api-key"] = key
         data = self.http.get_json(self.name, url, headers)
@@ -190,7 +193,7 @@ class PubMed:
         params = {"tool": "paperFinder", **extra}
         if self.http.contact_email:
             params["email"] = self.http.contact_email
-        key = os.environ.get("NCBI_API_KEY", "")
+        key = self.http.api_keys.get("pubmed") or os.environ.get("NCBI_API_KEY", "")
         if key:
             params["api_key"] = key
         return urllib.parse.urlencode(params)

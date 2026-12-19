@@ -16,6 +16,29 @@ DEFAULT_TOPICS = [
 
 ALL_SOURCES = ["openalex", "crossref", "semanticscholar", "arxiv", "pubmed", "europepmc"]
 
+# Optional API keys: environment wins over config file. Keys raise rate
+# limits but are never required, never logged, and must never be committed
+# to a repo — prefer the environment variables.
+API_KEY_ENV = {
+    "openalex": "OPENALEX_API_KEY",
+    "semanticscholar": "SEMANTIC_SCHOLAR_API_KEY",
+    "pubmed": "NCBI_API_KEY",
+}
+
+_PLACEHOLDER_DOMAINS = ("example.org", "example.com", "example.net")
+
+
+def sanitize_contact_email(email: str) -> str:
+    """A placeholder like you@example.org must never be sent as a real
+    mailto — it would fake polite-pool membership. Treat it as unset."""
+    email = (email or "").strip()
+    if not email or "@" not in email:
+        return ""
+    local, _, domain = email.partition("@")
+    if domain.lower() in _PLACEHOLDER_DOMAINS or local.lower() in ("you", "your-email"):
+        return ""
+    return email
+
 
 @dataclass
 class Topic:
@@ -39,11 +62,26 @@ class Project:
 @dataclass
 class Config:
     contact_email: str = ""            # for polite pools (OpenAlex/Crossref/PubMed)
+    api_keys: dict = field(default_factory=dict)  # optional, see API_KEY_ENV
+    autostart_cooldown_minutes: int = 360  # no autostart poll if last run fresher
     lookback_days: int = 30            # first run / no watermark yet
     limit_per_query: int = 25
     sources: list[str] = field(default_factory=lambda: list(ALL_SOURCES))
     projects: list[Project] = field(default_factory=list)
     state_dir: str = "~/.local/share/paperfinder"
+
+    def warnings(self) -> list[str]:
+        """Honest configuration warnings, shown instead of silently
+        running against shared IP rate-limit budgets."""
+        out = []
+        if not self.contact_email:
+            out.append(
+                "contact_email ist nicht gesetzt: OpenAlex/Crossref/PubMed "
+                "laufen dann gegen das geteilte IP-Budget statt in ihren "
+                "Polite Pools — HTTP 429 wird wahrscheinlicher. Echte "
+                "E-Mail in paperfinder.toml eintragen (wird nur als "
+                "mailto/User-Agent an die APIs geschickt).")
+        return out
 
     @property
     def db_path(self) -> Path:
@@ -51,7 +89,11 @@ class Config:
 
 
 def default_config() -> Config:
-    return Config(projects=[Project(
+    return Config(
+        contact_email=sanitize_contact_email(os.environ.get("PAPERFINDER_CONTACT_EMAIL", "")),
+        api_keys={src: os.environ[env] for src, env in API_KEY_ENV.items()
+                  if os.environ.get(env)},
+        projects=[Project(
         name="default", tags=["paperfinder"],
         topics=[Topic(**t) for t in DEFAULT_TOPICS])])
 
@@ -72,8 +114,15 @@ def load_config(path: str | Path | None = None) -> Config:
 
 
 def _from_dict(data: dict) -> Config:
+    api_keys = {str(k): str(v) for k, v in (data.get("api_keys") or {}).items() if v}
+    for source, env_name in API_KEY_ENV.items():
+        if os.environ.get(env_name):
+            api_keys[source] = os.environ[env_name]
     cfg = Config(
-        contact_email=data.get("contact_email", ""),
+        contact_email=sanitize_contact_email(
+            os.environ.get("PAPERFINDER_CONTACT_EMAIL") or data.get("contact_email", "")),
+        api_keys=api_keys,
+        autostart_cooldown_minutes=int(data.get("autostart_cooldown_minutes", 360)),
         lookback_days=int(data.get("lookback_days", 30)),
         limit_per_query=int(data.get("limit_per_query", 25)),
         sources=list(data.get("sources", ALL_SOURCES)),

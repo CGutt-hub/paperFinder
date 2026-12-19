@@ -1,10 +1,24 @@
 # paperFinder configuration. Copy to paperfinder.toml (or
-# ~/.config/paperfinder/paperfinder.toml) and edit. No API keys required;
-# optional keys via environment: SEMANTIC_SCHOLAR_API_KEY, NCBI_API_KEY.
+# ~/.config/paperfinder/paperfinder.toml) and edit. No API keys required.
 
-# Your email puts OpenAlex/Crossref/PubMed requests into their polite
-# pools (higher, more stable rate limits). Strongly recommended.
+# IMPORTANT: replace with your real email. It puts OpenAlex/Crossref/
+# PubMed/Europe PMC requests into their polite pools. Without it (or
+# with this placeholder, which is treated as unset), requests count
+# against the shared per-IP budget and HTTP 429 becomes likely.
+# Only sent as mailto/User-Agent contact to the APIs.
 contact_email = "you@example.org"
+
+# Optional free API keys for higher rate limits. Prefer environment
+# variables (OPENALEX_API_KEY, SEMANTIC_SCHOLAR_API_KEY, NCBI_API_KEY)
+# and never commit keys to a repo.
+# [api_keys]
+# openalex = ""
+# semanticscholar = ""
+# pubmed = ""
+
+# Autostart cooldown: reopening the program within this many minutes
+# after the last poll does not poll again (manual poll always runs).
+autostart_cooldown_minutes = 360
 
 lookback_days = 30        # first run / new topic: how far back to search
 limit_per_query = 25      # max hits per source x topic per poll

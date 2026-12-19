@@ -38,7 +38,9 @@ Opening means running. Starting the program without arguments (or
 and opens the local web UI in your browser; the inbox and the source
 status update visibly when the poll lands, degraded sources (e.g.
 HTTP 429) are shown with their real error and fetch time. A second
-click never double-polls. `--no-open` / `--no-autostart` opt out.
+click never double-polls, and the autostart cooldown (default 6 h)
+prevents a poll storm when reopening the program repeatedly.
+`--no-open` / `--no-autostart` opt out.
 
 ## Install
 
@@ -60,10 +62,20 @@ pip install .            # or: pip install git+https://github.com/CGutt-hub/pape
 cp paperfinder.toml.example paperfinder.toml   # then edit
 ```
 
-Set `contact_email` in the config: it puts OpenAlex/Crossref/PubMed
-requests into their polite pools. Optional keys via environment
-(`SEMANTIC_SCHOLAR_API_KEY`, `NCBI_API_KEY`) raise rate limits but are
-never required.
+**Set `contact_email` in the config** (or `PAPERFINDER_CONTACT_EMAIL`):
+it puts OpenAlex/Crossref/PubMed/Europe PMC requests into their polite
+pools. Without it, requests count against the shared per-IP budget of
+everyone on your network — that is exactly how HTTP 429
+("Insufficient budget … no API key") happens at OpenAlex. paperFinder
+warns visibly when `contact_email` is missing, and a placeholder like
+`you@example.org` is treated as unset, never sent as a fake mailto.
+The email is only sent as `mailto` parameter / User-Agent contact to
+the APIs themselves.
+
+Optional free API keys raise the limits further — via environment
+(recommended) or an `[api_keys]` config table, never commit keys to a
+repo: `OPENALEX_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, `NCBI_API_KEY`.
+Keys are never logged or shown in error messages.
 
 ## Configure
 
@@ -115,7 +127,24 @@ GitRef, and they are always listed in the poll report.
 | Europe PMC | biomedical + bioRxiv/medRxiv preprints | none |
 
 All requests are polite: identifying User-Agent, size limits, timeouts,
-backoff honoring `Retry-After`, per-source error isolation.
+per-source error isolation, and rate-limit hygiene so HTTP 429 should
+not occur in normal operation:
+
+- per-source request pacing (arXiv 3 s, Semantic Scholar ~1.1 s,
+  PubMed 0.4 s, others well under their polite-pool rates),
+- exponential backoff with jitter honoring `Retry-After`; a 429 is
+  only reported as degraded after retries are exhausted — a successful
+  retry is just a slow success, and the message is plain language with
+  a fix hint, not raw API JSON,
+- circuit breaker: a source that still 429s is skipped for the
+  remaining topics of that poll instead of being hammered per topic,
+- autostart cooldown (`autostart_cooldown_minutes`, default 360):
+  reopening the program shortly after a poll does not poll again; the
+  UI says "zuletzt geprüft vor X Min" and a manual click always runs,
+- ETag/Last-Modified revalidation within a run.
+
+If a source is degraded anyway, its watermark stays put and the next
+run retries — no data is invented to fill the gap.
 
 ## Scoring, honestly
 

@@ -177,3 +177,126 @@ class TestAutostart(unittest.TestCase):
             self.assertEqual(cli.main([]), 0)
         self.assertEqual(seen, {"port": 7343, "no_open": False,
                                 "no_autostart": False})
+
+
+class TestRateLimitHygiene(unittest.TestCase):
+    def _http_error(self, code, headers=None):
+        import io, urllib.error
+        return urllib.error.HTTPError(
+            "https://api.example.org/x?api_key=SECRET", code, "err",
+            headers or {}, io.BytesIO(b"{}"))
+
+    def test_429_retry_then_success_is_not_degraded(self):
+        from unittest import mock
+        import paperfinder.http_client as hc
+        sleeps = []
+        client = hc.HttpClient(min_interval=0, sleep=sleeps.append,
+                               jitter=lambda: 0)
+        ok = mock.MagicMock()
+        ok.__enter__.return_value.read.return_value = b'{"ok": true}'
+        ok.__enter__.return_value.headers = {}
+        with mock.patch.object(hc.urllib.request, "urlopen",
+                               side_effect=[self._http_error(429), ok]):
+            self.assertEqual(client.get_json("openalex", "https://x/?api_key=SECRET"),
+                             {"ok": True})
+        self.assertEqual(len(sleeps), 1)  # one backoff, then success
+
+    def test_retry_after_honored_and_long_pause_gives_up_german(self):
+        from unittest import mock
+        import paperfinder.http_client as hc
+        sleeps = []
+        client = hc.HttpClient(min_interval=0, sleep=sleeps.append,
+                               jitter=lambda: 0)
+        ok = mock.MagicMock()
+        ok.__enter__.return_value.read.return_value = b"{}"
+        ok.__enter__.return_value.headers = {}
+        with mock.patch.object(hc.urllib.request, "urlopen",
+                               side_effect=[self._http_error(429, {"Retry-After": "7"}), ok]):
+            client.get("semanticscholar", "https://x/")
+        self.assertIn(7.0, sleeps)
+        # Retry-After far beyond the cap: no endless blocking, honest error
+        with mock.patch.object(hc.urllib.request, "urlopen",
+                               side_effect=self._http_error(429, {"Retry-After": "3600"})):
+            with self.assertRaises(hc.SourceError) as ctx:
+                client.get("openalex", "https://x/?api_key=SECRET")
+        self.assertTrue(ctx.exception.rate_limited)
+        self.assertIn("Rate-Limit", ctx.exception.message)
+        self.assertIn("contact_email", ctx.exception.message)
+        self.assertNotIn("SECRET", ctx.exception.message)
+
+    def test_parse_retry_after_http_date(self):
+        from datetime import datetime, timedelta, timezone
+        from email.utils import format_datetime
+        from paperfinder.http_client import parse_retry_after
+        now = datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc)
+        self.assertEqual(parse_retry_after("12", now), 12.0)
+        self.assertAlmostEqual(
+            parse_retry_after(format_datetime(now + timedelta(seconds=30)), now),
+            30.0, delta=1.0)
+        self.assertIsNone(parse_retry_after("soon", now))
+
+    def test_placeholder_email_never_sent_and_warning_shown(self):
+        from paperfinder.config import Config, sanitize_contact_email
+        self.assertEqual(sanitize_contact_email("you@example.org"), "")
+        self.assertEqual(sanitize_contact_email("real@uni.de"), "real@uni.de")
+        self.assertTrue(Config().warnings())
+        self.assertFalse(Config(contact_email="real@uni.de").warnings())
+
+    def test_mailto_and_api_key_params(self):
+        from unittest import mock
+        from paperfinder.http_client import HttpClient
+        from paperfinder.sources import OpenAlex, SemanticScholar
+        from datetime import date
+        http = HttpClient(contact_email="real@uni.de",
+                          api_keys={"openalex": "K1", "semanticscholar": "K2"},
+                          min_interval=0)
+        seen = {}
+        def fake_get_json(source, url, headers=None):
+            seen[source] = (url, headers or {})
+            return {"results": [], "data": []}
+        http.get_json = fake_get_json
+        OpenAlex(http).search("emotion", date(2026, 1, 1), 5)
+        self.assertIn("mailto=real%40uni.de", seen["openalex"][0])
+        self.assertIn("api_key=K1", seen["openalex"][0])
+        SemanticScholar(http).search("emotion", date(2026, 1, 1), 5)
+        self.assertEqual(seen["semanticscholar"][1].get("x-api-key"), "K2")
+
+    def test_circuit_breaker_skips_rate_limited_source_topics(self):
+        from paperfinder.config import Config, Project, Topic
+        from paperfinder.engine import Engine
+        from paperfinder.http_client import SourceError
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(sources=["openalex"], state_dir=tmp)
+            project = Project(name="p", library=str(Path(tmp) / "lib"),
+                              topics=[Topic("a", "emotion"), Topic("b", "affect"),
+                                      Topic("c", "feeling")])
+            cfg.projects = [project]
+            engine = Engine(cfg)
+            calls = []
+            def boom(query, since, limit):
+                calls.append(query)
+                raise SourceError("openalex", "Rate-Limit erreicht (HTTP 429)",
+                                  status_code=429)
+            engine.adapters["openalex"].search = boom
+            report = engine.poll_project(project)
+            self.assertEqual(len(calls), 1)  # not once per topic
+            self.assertIn("übersprungen", report.source_errors["openalex"])
+            engine.store.close()
+
+    def test_autostart_cooldown(self):
+        from datetime import datetime, timedelta, timezone
+        from paperfinder.config import Config
+        from paperfinder.engine import autostart_cooldown
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "db.sqlite")
+            cfg = Config(autostart_cooldown_minutes=360)
+            blocked, _ = autostart_cooldown(cfg, store, "p")
+            self.assertFalse(blocked)  # never polled: autostart runs
+            store.log_run("p", "crossref", "t", "ok", 1)
+            blocked, msg = autostart_cooldown(cfg, store, "p")
+            self.assertTrue(blocked)
+            self.assertIn("Zuletzt geprüft vor", msg)
+            later = datetime.now(timezone.utc) + timedelta(hours=7)
+            blocked, _ = autostart_cooldown(cfg, store, "p", now=later)
+            self.assertFalse(blocked)
+            store.close()

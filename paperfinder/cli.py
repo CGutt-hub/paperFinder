@@ -43,7 +43,13 @@ def _card(identity: str, paper: Paper) -> str:
     return "\n".join(lines)
 
 
+def _warn(cfg: Config) -> None:
+    for warning in cfg.warnings():
+        print(f"WARNUNG: {warning}", file=sys.stderr)
+
+
 def cmd_poll(cfg: Config, args) -> int:
+    _warn(cfg)
     engine = Engine(cfg)
     projects = [_project(cfg, args.project)] if args.project else cfg.projects
     exit_code = 0
@@ -137,7 +143,10 @@ def cmd_status(cfg: Config, args) -> int:
 
 def cmd_doctor(cfg: Config, args) -> int:
     """Live-check every configured source with a tiny real query."""
-    http = HttpClient(contact_email=cfg.contact_email)
+    _warn(cfg)
+    print(f"Polite Pool (contact_email): {'ja' if cfg.contact_email else 'NEIN'}; "
+          f"API-Keys hinterlegt: {sorted(cfg.api_keys) or 'keine'}")
+    http = HttpClient(contact_email=cfg.contact_email, api_keys=cfg.api_keys)
     adapters = make_adapters(cfg.sources, http)
     since = date.today() - timedelta(days=365)
     failures = 0
@@ -153,7 +162,8 @@ def cmd_doctor(cfg: Config, args) -> int:
 
 def cmd_search(cfg: Config, args) -> int:
     """One-off live search across sources; prints real hits, stores nothing."""
-    http = HttpClient(contact_email=cfg.contact_email)
+    _warn(cfg)
+    http = HttpClient(contact_email=cfg.contact_email, api_keys=cfg.api_keys)
     adapters = make_adapters(cfg.sources, http)
     since = date.today() - timedelta(days=args.days)
     from .engine import dedupe
