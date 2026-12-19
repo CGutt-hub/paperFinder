@@ -24,7 +24,7 @@ paperFinder is a downloadable program; everything else mirrors it.
 | Surface | What it is | GitRef write |
 |---|---|---|
 | **Desktop program** (this repo) | Nuitka onefile executable (Linux built, Windows via `build_windows.bat`) or `pip install .`; double-click = autostart | writes accepted papers directly into the project's GitRef library |
-| **Android APK** | planned: same engine on the phone, autostart poll on open | no local GitRef folder on the phone — BibTeX export is the bridge |
+| **Android APK** (`android/`) | same engine on the phone (Chaquopy + WebView), autostart poll on open, review inbox | no local GitRef folder on the phone — BibTeX export is the bridge |
 | **Space mirror** | quick test surface on the phone, same logic, daily poll | export only, like the APK |
 
 The Space exists so the program can be tried in seconds; the repo
@@ -53,9 +53,19 @@ build_windows.bat     # -> dist\paperfinder.exe (run on Windows;
                       #    Nuitka does not cross-compile from Linux)
 ```
 
-Android APK: not yet in this repo — the Space mirror covers phone
-testing until the APK lands; nothing here claims a phone run that did
-not happen.
+Android APK: built from `android/` (Chaquopy packages the exact
+`paperfinder/` engine — no mobile fork), debug-signed for sideloading,
+arm64-v8a, minSdk 26. Opening the app autostarts a live poll; the
+review inbox (accept/reject/snooze) works on-device and accepted
+papers collect in an on-device export library in GitRef's BibTeX
+format — the BibTeX export is the bridge, because the phone has no
+local GitRef folder. Status, honestly: APK built and manifest-checked
+(2026-12-19), device test on a real phone still pending.
+
+```bash
+cd android && ./build_apk.sh   # needs JDK 17, Android SDK 35, Gradle 8.9, Python 3.12
+# -> app/build/outputs/apk/debug/app-debug.apk
+```
 
 ```bash
 pip install .            # or: pip install git+https://github.com/CGutt-hub/paperFinder.git
@@ -99,6 +109,7 @@ paperfinder inbox      # pending papers, sorted by Psi
 paperfinder review     # accept / reject / snooze, one card per paper
 paperfinder accept doi:10.xxxx/yyyy   # straight into the GitRef library
 paperfinder reject doi:10.xxxx/yyyy   # never resurfaces
+paperfinder library [query] [--year Y] [--tag T]  # browse existing GitRef stock
 paperfinder status     # inbox counts, recent runs, source errors
 paperfinder search "neural-autonomic synchrony"   # one-off live search
 paperfinder            # autostart: live poll + web UI opens in browser
@@ -114,6 +125,34 @@ papers already in the GitRef library are closed as duplicates.
 Auto-accept is opt-in per project (`auto_accept = true`): only papers
 with relevance ≥ 0.85 **and** corroboration ≥ 2 go straight into
 GitRef, and they are always listed in the poll report.
+
+## Shared GitRef surface (Zotero-style)
+
+`paperfinder` (autostart) opens one shared interface for paperFinder
+and GitRef, three columns like Zotero/Mendeley:
+
+- **Left:** projects (one per GitRef library folder), collections
+  (✨ Neu/Inbox, 📚 Library), tags and years from the existing stock.
+- **Middle:** paper list. New inbox hits are labelled `neu`, papers
+  already in the library are labelled `bereits in Library: <key>`
+  instead of being hidden. Search covers metadata and — best effort
+  with the standard library — extracted PDF text (born-digital PDFs;
+  scanned/image PDFs honestly yield no full text and say so).
+- **Right:** PDF investigator (embedded viewer for PDFs in
+  `resources/`) plus a metadata editor (title, authors, year, DOI,
+  tags/keywords, notes). Saving writes back into
+  `resources/.resources.bib` with backup, atomic write and re-parse
+  validation, preserving unknown fields and GitRef format. Never
+  auto-push; sync stays `gitref sync`.
+
+The stock is re-read fresh on every view, so accepting a paper makes
+it appear in the Library immediately. Files in `resources/` without a
+BibTeX entry are shown as orphans, not dropped. On narrow screens the
+layout collapses to one column. The Space mirror offers the same
+library view via `.resources.bib` import (upload/paste) with
+BibTeX export as the bridge — it cannot see your local folder, and
+says so. An empty library is an honest empty state, never demo data.
+
 
 ## Sources
 
