@@ -300,3 +300,159 @@ class TestRateLimitHygiene(unittest.TestCase):
             blocked, _ = autostart_cooldown(cfg, store, "p", now=later)
             self.assertFalse(blocked)
             store.close()
+
+
+class TestLibraryBrowser(unittest.TestCase):
+    """Shared GitRef surface: stock browsing, search, duplicate labels."""
+
+    def _library(self, tmp):
+        lib = Path(tmp) / "proj"
+        (lib / "resources").mkdir(parents=True)
+        append_papers(lib, [
+            paper(doi="10.1000/abc", venue="Emotion Review"),
+            paper(title="Physiological synchrony in dyads",
+                  authors=["Jane Doe"], year=2023, doi="10.1000/def"),
+        ], tags=["paperfinder", "emotions"])
+        # resource file matched by key stem + one orphan file
+        (lib / "resources" / "barrett2024.pdf").write_bytes(b"%PDF-fake")
+        (lib / "resources" / "unmatched-notes.txt").write_text("x")
+        return lib
+
+    def test_scan_matches_files_and_reports_orphans(self):
+        from paperfinder.library import scan_library
+        with tempfile.TemporaryDirectory() as tmp:
+            view = scan_library(self._library(tmp))
+            self.assertTrue(view.bib_exists)
+            self.assertEqual(len(view.entries), 2)
+            barrett = next(e for e in view.entries if e.key == "barrett2024")
+            self.assertEqual(barrett.files, ["barrett2024.pdf"])
+            self.assertEqual(barrett.doi_url, "https://doi.org/10.1000/abc")
+            self.assertIn("emotions", view.tags)
+            self.assertEqual(view.orphan_files, ["unmatched-notes.txt"])
+
+    def test_search_filters_text_year_tag(self):
+        from paperfinder.library import scan_library, search_entries
+        with tempfile.TemporaryDirectory() as tmp:
+            view = scan_library(self._library(tmp))
+            self.assertEqual(len(search_entries(view.entries, "synchrony")), 1)
+            self.assertEqual(len(search_entries(view.entries, "", year="2024")), 1)
+            self.assertEqual(len(search_entries(view.entries, "", tag="emotions")), 2)
+            self.assertEqual(search_entries(view.entries, "nonexistent"), [])
+
+    def test_missing_library_is_honest_empty(self):
+        from paperfinder.library import scan_library
+        with tempfile.TemporaryDirectory() as tmp:
+            view = scan_library(Path(tmp) / "nope")
+            self.assertFalse(view.bib_exists)
+            self.assertEqual(view.entries, [])
+
+    def test_inbox_duplicate_labelled_not_hidden(self):
+        from paperfinder.library import annotate_inbox, scan_library
+        with tempfile.TemporaryDirectory() as tmp:
+            view = scan_library(self._library(tmp))
+            dup = paper(doi="10.1000/abc")
+            fresh = paper(title="A brand new paper on affect",
+                          authors=["Max Mustermann"], year=2026,
+                          doi="10.1000/new")
+            annotated = annotate_inbox(
+                [(dup.identity, dup), (fresh.identity, fresh)], view)
+            self.assertEqual(annotated[0][2], "barrett2024")
+            self.assertEqual(annotated[1][2], "")
+
+    def test_safe_resource_path_blocks_traversal(self):
+        from paperfinder.library import safe_resource_path
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = self._library(tmp)
+            self.assertIsNotNone(safe_resource_path(lib, "barrett2024.pdf"))
+            self.assertIsNone(safe_resource_path(lib, "../paperfinder.toml"))
+            self.assertIsNone(safe_resource_path(lib, ".resources.bib"))
+            self.assertIsNone(safe_resource_path(lib, "missing.pdf"))
+
+    def test_accept_appears_in_fresh_scan(self):
+        from paperfinder.library import scan_library
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = self._library(tmp)
+            append_papers(lib, [paper(title="Newly accepted work",
+                                      authors=["Ada Lovelace"], year=2026,
+                                      doi="10.1000/xyz")], tags=[])
+            keys = [e.key for e in scan_library(lib).entries]
+            self.assertIn("lovelace2026", keys)
+
+
+class TestMetadataEditorAndPdf(unittest.TestCase):
+    def _library(self, tmp):
+        lib = Path(tmp) / "proj"
+        (lib / "resources").mkdir(parents=True)
+        append_papers(lib, [paper(doi="10.1000/abc", venue="Emotion Review")],
+                      tags=["emotions"])
+        return lib
+
+    def test_update_entry_writeback_preserves_others(self):
+        from paperfinder.library import scan_library, update_entry
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = self._library(tmp)
+            append_papers(lib, [paper(title="Second paper",
+                                      authors=["Jane Doe"], year=2023,
+                                      doi="10.1000/def")], tags=[])
+            updated = update_entry(lib, "barrett2024", {
+                "title": "Corrected title", "keywords": "emotions, interoception",
+                "note": "my note", "year": "2025"})
+            self.assertEqual(updated.title, "Corrected title")
+            self.assertEqual(updated.keywords, ["emotions", "interoception"])
+            view = scan_library(lib)
+            self.assertEqual(len(view.entries), 2)  # other entry intact
+            self.assertTrue((lib / "resources" / ".resources.bib.bak").exists())
+
+    def test_update_entry_rejects_bad_input(self):
+        from paperfinder.library import update_entry
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = self._library(tmp)
+            with self.assertRaises(KeyError):
+                update_entry(lib, "nope2020", {"title": "x"})
+            with self.assertRaises(ValueError):
+                update_entry(lib, "barrett2024", {"year": "abc"})
+            with self.assertRaises(ValueError):
+                update_entry(lib, "barrett2024", {"key": "hack2024"})
+
+    def test_pdf_text_extraction_stdlib(self):
+        import zlib
+        from paperfinder.library import pdf_text
+        stream = zlib.compress(
+            b"BT (Interoception and embodied emotion) Tj "
+            b"[(physio) 10 (logical synchrony)] TJ ET")
+        pdf = (b"%PDF-1.4\n1 0 obj<</Length " + str(len(stream)).encode() +
+               b"/Filter/FlateDecode>>stream\n" + stream +
+               b"\nendstream endobj\n%%EOF")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.pdf"
+            path.write_bytes(pdf)
+            text = pdf_text(path)
+            self.assertIn("Interoception and embodied emotion", text)
+            self.assertIn("physiological synchrony", text)
+            empty = Path(tmp) / "scan.pdf"
+            empty.write_bytes(b"%PDF-1.4 no text streams %%EOF")
+            self.assertEqual(pdf_text(empty), "")
+
+
+class TestExternalChangeGuard(unittest.TestCase):
+    def test_stale_editor_cannot_overwrite_external_change(self):
+        from paperfinder.library import (entry_fingerprint, scan_library,
+                                         update_entry)
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "proj"
+            (lib / "resources").mkdir(parents=True)
+            append_papers(lib, [paper(doi="10.1000/abc")], tags=[])
+            raw = load_library(lib)[0]
+            stale = entry_fingerprint(raw)
+            # external change via terminal/editor: direct file edit
+            bib = lib / "resources" / ".resources.bib"
+            bib.write_text(bib.read_text().replace(
+                "Embodied emotion and interoception", "Externally edited"))
+            with self.assertRaises(ValueError):
+                update_entry(lib, "barrett2024", {"title": "UI overwrite"},
+                             expected=stale)
+            self.assertIn("Externally edited",
+                          scan_library(lib).entries[0].title)
+            # fresh fingerprint saves fine
+            fresh = entry_fingerprint(load_library(lib)[0])
+            update_entry(lib, "barrett2024", {"note": "ok"}, expected=fresh)

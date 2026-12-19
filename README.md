@@ -126,6 +126,23 @@ Auto-accept is opt-in per project (`auto_accept = true`): only papers
 with relevance ≥ 0.85 **and** corroboration ≥ 2 go straight into
 GitRef, and they are always listed in the poll report.
 
+## Architecture principle: UI is an add-on, the folder is the core
+
+GitRef works fully from the terminal and by simply navigating folders —
+that stays true with paperFinder. The Zotero-style interface is an
+optional simplification/add-on layer on top, never the new core:
+
+- Files stay plain and human-readable in `resources/`;
+  `resources/.resources.bib` remains the single source of truth.
+- No hidden database is required for the library (SQLite is only
+  paperFinder's inbox/watermark working memory, deletable anytime).
+- No lock-in, no UI-only metadata: everything the UI writes lands as
+  normal BibTeX/files in the folder and stays usable without the UI.
+- External changes (terminal, editor, `git pull`) are picked up on
+  reload — the stock is re-read fresh on every view — and the metadata
+  editor refuses to overwrite an entry that changed externally since
+  the form was loaded, instead of silently clobbering it.
+
 ## Shared GitRef surface (Zotero-style)
 
 `paperfinder` (autostart) opens one shared interface for paperFinder

@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from .config import Config, Project, load_config
 from .engine import Engine
 from .http_client import HttpClient, SourceError
+from .library import scan_library, search_entries
 from .models import Paper
 from .scoring import quadrant
 from .sources import make_adapters
@@ -126,6 +127,29 @@ def cmd_decide(cfg: Config, args, state: str) -> int:
     return 0
 
 
+
+def cmd_library(cfg: Config, args) -> int:
+    """Browse a project's existing GitRef resources stock."""
+    project = _project(cfg, args.project)
+    view = scan_library(project.library)
+    if not view.bib_exists:
+        print(f"Keine GitRef-Library unter {view.library}/resources/"
+              ".resources.bib — Pfad in paperfinder.toml prüfen oder per "
+              "Accept das erste Paper anlegen.")
+        return 1
+    entries = search_entries(view.entries, args.query or "",
+                             args.year or "", args.tag or "")
+    for e in entries:
+        files = f" files={','.join(e.files)}" if e.files else ""
+        print(f"[{e.key}] {e.title} ({e.year or 'n.d.'}) "
+              f"doi={e.doi or '-'}{files}")
+    print(f"{len(entries)} von {len(view.entries)} Einträgen in "
+          f"{view.library}/resources/")
+    if view.orphan_files:
+        print(f"Dateien ohne BibTeX-Eintrag: {', '.join(view.orphan_files)}")
+    return 0
+
+
 def cmd_status(cfg: Config, args) -> int:
     store = Store(cfg.db_path)
     for project in cfg.projects:
@@ -222,6 +246,14 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--project")
         p.add_argument("ids", nargs="+")
         p.set_defaults(fn=lambda cfg, args, s=state: cmd_decide(cfg, args, s))
+
+    p = sub.add_parser("library", help="browse the project's existing "
+                       "GitRef resources stock")
+    p.add_argument("--project")
+    p.add_argument("query", nargs="?", help="free-text filter")
+    p.add_argument("--year")
+    p.add_argument("--tag")
+    p.set_defaults(fn=cmd_library)
 
     p = sub.add_parser("status", help="inbox counts and recent poll runs")
     p.set_defaults(fn=cmd_status)
