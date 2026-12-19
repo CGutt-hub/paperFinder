@@ -48,7 +48,9 @@ def _now() -> str:
 class Store:
     def __init__(self, db_path: Path):
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(db_path)
+        # Autostart polls run in a background thread while the UI reads
+        # from another; callers serialize access with their own lock.
+        self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
 
@@ -147,6 +149,18 @@ class Store:
             "VALUES (?,?,?,?,?,?,?)",
             (_now(), project, source, topic, status, hits, error))
         self.conn.commit()
+
+    def last_run_at(self, project: str) -> datetime | None:
+        row = self.conn.execute(
+            "SELECT MAX(started_at) AS ts FROM runs WHERE project=?",
+            (project,)).fetchone()
+        if not row or not row["ts"]:
+            return None
+        try:
+            ts = datetime.fromisoformat(row["ts"])
+        except ValueError:
+            return None
+        return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
     def recent_runs(self, limit: int = 20) -> list[dict]:
         return [dict(r) for r in self.conn.execute(

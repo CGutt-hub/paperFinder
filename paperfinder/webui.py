@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .config import Config, Project
-from .engine import Engine, PollReport
+from .engine import Engine, PollReport, autostart_cooldown
 from .scoring import quadrant
 from .store import Store
 
@@ -35,8 +35,9 @@ class PollRunner:
     failed poll reports its error, it never swaps in invented data.
     """
 
-    def __init__(self, poll_fn):
+    def __init__(self, poll_fn, cooldown_check=None):
         self._poll_fn = poll_fn
+        self._cooldown_check = cooldown_check  # () -> (blocked, message)
         self._lock = threading.Lock()
         self._thread = None
         self.status = {"state": "idle", "started_at": None,
@@ -48,7 +49,17 @@ class PollRunner:
         with self._lock:
             return self.status["state"] == "running"
 
-    def start(self) -> bool:
+    def start(self, force: bool = False) -> bool:
+        if not force and self._cooldown_check is not None:
+            blocked, message = self._cooldown_check()
+            if blocked:
+                with self._lock:
+                    if self.status["state"] != "running":
+                        self.status = {"state": "cooldown",
+                                       "started_at": None, "finished_at": _now(),
+                                       "summary": message,
+                                       "source_errors": {}, "error": ""}
+                return False
         with self._lock:
             if self.status["state"] == "running":
                 return False
@@ -97,7 +108,7 @@ border-radius:6px;padding:.8rem 1rem;margin:1rem 0;white-space:pre-wrap}}
 <h1>paperFinder Inbox — {project}</h1>
 <p class="meta">{count} pending · Library {library} ·
 nur echte API-Treffer, keine Demo-Daten</p>
-<div id="status">Autostart: Live-Poll wird vorbereitet …</div>
+{warning}<div id="status">Autostart: Live-Poll wird vorbereitet …</div>
 <form method="post" action="/poll"><button type="submit">Jetzt erneut pollen</button></form>
 {cards}
 <script>
@@ -109,6 +120,8 @@ async function tick() {{
     if (s.state === 'running') {{
       wasRunning = true;
       el.textContent = 'Live-Poll läuft seit ' + s.started_at + ' …';
+    }} else if (s.state === 'cooldown') {{
+      el.textContent = s.summary || 'Autostart-Poll im Cooldown.';
     }} else if (s.state === 'done' || s.state === 'error') {{
       el.textContent = ((s.summary || '') +
         (s.error ? '\\nFehler: ' + s.error : '') +
@@ -151,7 +164,15 @@ def make_runner(cfg: Config, project: Project) -> PollRunner:
     def poll() -> PollReport:
         engine = Engine(cfg, Store(cfg.db_path))  # own store per thread
         return engine.poll_project(project)
-    return PollRunner(poll)
+
+    def cooldown():
+        store = Store(cfg.db_path)
+        try:
+            return autostart_cooldown(cfg, store, project.name)
+        finally:
+            store.close()
+
+    return PollRunner(poll, cooldown_check=cooldown)
 
 
 def serve(cfg: Config, project: Project, port: int = 7343,
@@ -179,9 +200,13 @@ def serve(cfg: Config, project: Project, port: int = 7343,
                 items = store.inbox(project.name, limit=50)
             finally:
                 store.close()
+            warning = "".join(
+                f'<div id="status">⚠ {html.escape(w)}</div>'
+                for w in cfg.warnings())
             body = PAGE.format(project=html.escape(project.name),
                                count=len(items),
                                library=html.escape(project.library),
+                               warning=warning,
                                cards=_cards(items)).encode()
             self._send(200, body, "text/html; charset=utf-8")
 
@@ -189,7 +214,7 @@ def serve(cfg: Config, project: Project, port: int = 7343,
             length = int(self.headers.get("Content-Length", 0))
             form = urllib.parse.parse_qs(self.rfile.read(length).decode())
             if self.path == "/poll":
-                runner.start()  # no-op if already running
+                runner.start(force=True)  # manual click always polls
             elif self.path == "/decide":
                 identity = form.get("id", [""])[0]
                 action = form.get("action", [""])[0]
@@ -210,9 +235,14 @@ def serve(cfg: Config, project: Project, port: int = 7343,
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}/"
     print(f"paperFinder läuft: {url} (Projekt {project.name!r})")
+    for warning in cfg.warnings():
+        print(f"WARNUNG: {warning}")
     if autostart:
-        runner.start()
-        print("Autostart: Live-Poll gestartet — Inbox aktualisiert sich in der UI.")
+        if runner.start():
+            print("Autostart: Live-Poll gestartet — Inbox aktualisiert sich in der UI.")
+        else:
+            print("Autostart: " + (runner.snapshot()["summary"]
+                                   or "Poll läuft bereits."))
     if open_browser:
         threading.Timer(0.4, webbrowser.open, args=(url,)).start()
     try:
