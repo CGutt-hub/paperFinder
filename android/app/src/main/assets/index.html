@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>paperFinder</title>
+<style>
+  :root{--bg:#0f0f0f;--panel:#1a1a1a;--panel2:#222;--gold:#c9a227;--text:#e8e8e8;--muted:#9a9a9a;--line:#333;--bad:#d66}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;padding:16px 14px 90px}
+  h1{font-size:22px;margin:4px 0 2px;color:var(--gold)}
+  .sub{color:var(--muted);font-size:13px;margin-bottom:12px}
+  .status{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px;margin-bottom:12px;white-space:pre-wrap;word-break:break-word}
+  .status .err{color:var(--bad)}
+  .counts{color:var(--muted);font-size:13px;margin-bottom:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+  .title{font-weight:600;font-size:16px;line-height:1.35}
+  .meta{color:var(--muted);font-size:13px;margin-top:4px}
+  .scores{font-size:12px;margin-top:8px;color:var(--gold)}
+  .abstract{font-size:13px;color:#ccc;margin-top:8px;line-height:1.45}
+  .row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:14px;min-height:44px}
+  button.primary{background:var(--gold);color:#111;border-color:var(--gold);font-weight:600}
+  button:active{opacity:.8}
+  .bar{position:fixed;left:0;right:0;bottom:0;background:#141414;border-top:1px solid var(--line);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px}
+  .bar button{flex:1}
+  textarea{width:100%;min-height:180px;background:#111;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font-family:monospace;font-size:12px}
+  .empty{color:var(--muted);text-align:center;padding:32px 12px;font-size:14px}
+  a{color:var(--gold)}
+</style>
+</head>
+<body>
+<h1>paperFinder</h1>
+<div class="sub">Autostart-Poll beim Öffnen · echte Live-Daten oder ehrlicher Fehler · BibTeX-Export ist die Brücke zu GitRef (kein lokaler GitRef-Ordner auf dem Handy)</div>
+<div class="status" id="status">Starte Live-Poll …</div>
+<div class="counts" id="counts"></div>
+<div id="bibbox" style="display:none;margin-bottom:12px">
+  <textarea id="bib" readonly placeholder="Noch keine akzeptierten Paper — BibTeX-Export ist leer."></textarea>
+  <div class="row"><button class="primary" onclick="copyBib()">BibTeX kopieren</button></div>
+</div>
+<div id="papers"></div>
+<div class="bar">
+  <button class="primary" onclick="Android.poll()">Jetzt pollen</button>
+  <button onclick="Android.exportBib()">BibTeX-Export</button>
+</div>
+<script>
+let polling=false;
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+window.onState=function(s){
+  polling=!!s.polling;
+  const st=document.getElementById('status');
+  let txt=s.polling?'Live-Poll läuft … (OpenAlex, Crossref, Semantic Scholar, arXiv, PubMed, Europe PMC)':'Bereit.';
+  if(s.last_poll_at)txt+='\nLetzter Poll: '+s.last_poll_at;
+  if(s.sources_ok&&s.sources_ok.length)txt+='\nQuellen ok: '+s.sources_ok.join(', ');
+  if(s.report)txt+='\n'+s.report;
+  st.textContent=txt;
+  const errs=Object.entries(s.source_errors||{});
+  if(errs.length){const d=document.createElement('div');d.className='err';d.textContent=errs.map(([k,v])=>'DEGRADED '+k+': '+v).join('\n');st.appendChild(d)}
+  const c=s.counts||{};
+  document.getElementById('counts').textContent='Inbox: '+(c.pending||0)+' offen · '+(c.accepted||0)+' akzeptiert · '+(c.rejected||0)+' abgelehnt · '+(c.snoozed||0)+' snoozed';
+  if(s.bib!==undefined&&s.bib!==''){document.getElementById('bibbox').style.display='block';document.getElementById('bib').value=s.bib}
+  const box=document.getElementById('papers');
+  if(!s.papers||!s.papers.length){
+    box.innerHTML='<div class="empty">'+(s.polling?'Suche läuft — echte Treffer erscheinen hier, sobald sie da sind.':'Inbox leer. Keine Paper erfunden, keine Demo-Daten.')+'</div>';
+  }else{
+    box.innerHTML=s.papers.map(p=>`
+    <div class="card">
+      <div class="title">${esc(p.title)}</div>
+      <div class="meta">${esc((p.authors||[]).join(', '))}${p.year?' · '+p.year:''}${p.venue?' · '+esc(p.venue):''}</div>
+      <div class="meta">${esc(p.topic)} · Quellen: ${esc((p.sources||[]).join(', '))}${p.doi?' · DOI '+esc(p.doi):''}</div>
+      <div class="scores">Psi ${p.psi} · Relevanz ${p.relevance} · Corroboration ${p.corroboration}</div>
+      ${p.abstract?`<div class="abstract">${esc(p.abstract)}</div>`:''}
+      <div class="row">
+        <button class="primary" onclick="decide('${esc(p.identity)}','accepted')">Akzeptieren</button>
+        <button onclick="decide('${esc(p.identity)}','snoozed')">Snooze</button>
+        <button onclick="decide('${esc(p.identity)}','rejected')">Ablehnen</button>
+      </div>
+    </div>`).join('');
+  }
+  if(polling)setTimeout(()=>Android.state(),2500);
+};
+function decide(id,d){Android.decide(id,d)}
+function copyBib(){const t=document.getElementById('bib');t.select();document.execCommand('copy')}
+Android.ready();
+</script>
+</body>
+</html>
