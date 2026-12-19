@@ -1,0 +1,160 @@
+"""Polling engine: sources -> dedupe/echo-merge -> score -> inbox.
+
+distillwire transfer: per (source x topic) watermarks, provenance kept,
+index echoes merged (never counted as independent evidence), degraded
+sources reported honestly, watermark advances only on full success.
+No fallback data: if every source fails, the run fails loudly.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from difflib import SequenceMatcher
+
+from .config import Config, Project
+from .gitref import append_papers, find_duplicate, load_library
+from .http_client import HttpClient, SourceError
+from .models import Paper, normalize_title
+from .scoring import score_paper
+from .sources import make_adapters
+from .store import Store
+
+OVERLAP_DAYS = 7  # re-scan a week behind the watermark; dedupe absorbs it
+
+
+@dataclass
+class PollReport:
+    project: str
+    hits: int = 0
+    new: int = 0
+    merged: int = 0
+    below_threshold: int = 0
+    duplicates_in_library: int = 0
+    auto_accepted: list[str] = field(default_factory=list)
+    source_errors: dict[str, str] = field(default_factory=dict)
+    sources_ok: list[str] = field(default_factory=list)
+
+    @property
+    def total_failure(self) -> bool:
+        return not self.sources_ok and bool(self.source_errors)
+
+    def summary(self) -> str:
+        lines = [f"[{self.project}] {self.hits} hits, {self.new} new in inbox, "
+                 f"{self.merged} merged echoes, {self.below_threshold} below threshold, "
+                 f"{self.duplicates_in_library} already in GitRef library"]
+        if self.auto_accepted:
+            lines.append(f"  auto-accepted into GitRef: {', '.join(self.auto_accepted)}")
+        for src, err in self.source_errors.items():
+            lines.append(f"  DEGRADED {src}: {err} (watermark unchanged)")
+        if self.total_failure:
+            lines.append("  ALL SOURCES FAILED — no data was fabricated to fill the gap.")
+        return "\n".join(lines)
+
+
+def dedupe(papers: list[Paper]) -> list[Paper]:
+    """Merge index echoes: same DOI/arXiv/PMID, else fuzzy title with guard."""
+    by_identity: dict[str, Paper] = {}
+    ordered: list[Paper] = []
+    for paper in papers:
+        existing = by_identity.get(paper.identity)
+        if existing is None:
+            # fuzzy title check against kept papers
+            title_norm = " ".join(normalize_title(paper.title))
+            surname = paper.authors[0].split()[-1].lower() if paper.authors else ""
+            for kept in ordered:
+                kept_norm = " ".join(normalize_title(kept.title))
+                ratio = SequenceMatcher(None, title_norm, kept_norm).ratio()
+                same_author = surname and kept.authors and \
+                    kept.authors[0].split()[-1].lower() == surname
+                year_close = (paper.year is None or kept.year is None
+                              or abs(paper.year - kept.year) <= 1)
+                if ratio >= 0.92 and year_close or (ratio >= 0.85 and same_author and year_close):
+                    existing = kept
+                    break
+        if existing is None:
+            by_identity[paper.identity] = paper
+            ordered.append(paper)
+        else:
+            # keep the higher-relevance topic assignment
+            keep_topic = paper.topic if paper.relevance > existing.relevance else existing.topic
+            existing.merge(paper)
+            existing.topic = keep_topic
+            by_identity[paper.identity] = existing
+    return ordered
+
+
+class Engine:
+    def __init__(self, config: Config, store: Store | None = None):
+        self.config = config
+        self.store = store or Store(config.db_path)
+        self.http = HttpClient(contact_email=config.contact_email)
+        self.adapters = make_adapters(config.sources, self.http)
+
+    def poll_project(self, project: Project, today: date | None = None) -> PollReport:
+        today = today or date.today()
+        report = PollReport(project=project.name)
+        library_entries = load_library(project.library)
+        collected: list[Paper] = []
+        for topic in project.topics:
+            for source_name, adapter in self.adapters.items():
+                wm = self.store.watermark(source_name, project.name, topic.name)
+                since = (date.fromisoformat(wm) - timedelta(days=OVERLAP_DAYS)) if wm \
+                    else today - timedelta(days=self.config.lookback_days)
+                try:
+                    hits = adapter.search(topic.query, since, self.config.limit_per_query)
+                except SourceError as e:
+                    report.source_errors[source_name] = e.message
+                    self.store.log_run(project.name, source_name, topic.name,
+                                       "error", 0, e.message)
+                    continue
+                if source_name not in report.sources_ok:
+                    report.sources_ok.append(source_name)
+                self.store.log_run(project.name, source_name, topic.name, "ok", len(hits))
+                self.store.set_watermark(source_name, project.name, topic.name,
+                                         today.isoformat())
+                for paper in hits:
+                    paper.project = project.name
+                    paper.topic = topic.name
+                    score_paper(paper, topic.query, topic.weight)
+                    collected.append(paper)
+        report.hits = len(collected)
+        deduped = dedupe(collected)
+        report.merged += len(collected) - len(deduped)
+        for paper in deduped:
+            # re-score after merge: corroboration grew with provenance
+            topic = next((t for t in project.topics if t.name == paper.topic), None)
+            if topic:
+                score_paper(paper, topic.query, topic.weight)
+            if paper.relevance < project.review_threshold:
+                report.below_threshold += 1
+                continue
+            if find_duplicate(library_entries, paper):
+                report.duplicates_in_library += 1
+                self.store.upsert(paper)
+                self.store.set_state(paper.identity, "duplicate")
+                continue
+            result = self.store.upsert(paper)
+            if result == "new":
+                report.new += 1
+                if project.auto_accept \
+                        and paper.relevance >= project.auto_accept_relevance \
+                        and paper.corroboration >= project.auto_accept_corroboration:
+                    added, _ = append_papers(project.library, [paper], project.tags)
+                    if added:
+                        self.store.set_state(paper.identity, "accepted")
+                        report.auto_accepted.extend(added)
+            elif result == "merged":
+                report.merged += 1
+        return report
+
+    def poll_all(self) -> list[PollReport]:
+        return [self.poll_project(p) for p in self.config.projects]
+
+    def accept(self, project: Project, identities: list[str]) -> tuple[list[str], list[str]]:
+        """Write accepted papers into the project's GitRef library."""
+        papers = [p for i in identities if (p := self.store.get(i)) is not None]
+        added, skipped = append_papers(project.library, papers, project.tags)
+        for paper in papers:
+            state = "duplicate" if paper.title in skipped else "accepted"
+            self.store.set_state(paper.identity, state)
+        return added, skipped

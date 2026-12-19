@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "paperfinder"
+version = "1.0.0"
+description = "Continuously find topic-relevant papers (distillwire-style engine) and feed GitRef libraries"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []  # stdlib only: urllib, sqlite3, tomllib, xml
+
+[project.scripts]
+paperfinder = "paperfinder.cli:main"
+
+[tool.setuptools]
+packages = ["paperfinder"]

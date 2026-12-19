@@ -1,0 +1,57 @@
+# paperFinder configuration. Copy to paperfinder.toml (or
+# ~/.config/paperfinder/paperfinder.toml) and edit. No API keys required;
+# optional keys via environment: SEMANTIC_SCHOLAR_API_KEY, NCBI_API_KEY.
+
+# Your email puts OpenAlex/Crossref/PubMed requests into their polite
+# pools (higher, more stable rate limits). Strongly recommended.
+contact_email = "you@example.org"
+
+lookback_days = 30        # first run / new topic: how far back to search
+limit_per_query = 25      # max hits per source x topic per poll
+sources = ["openalex", "crossref", "semanticscholar", "arxiv", "pubmed", "europepmc"]
+# state_dir = "~/.local/share/paperfinder"   # SQLite inbox/watermarks
+
+# One project = one GitRef library folder + its own topics and tags.
+# Accepted papers are appended to <library>/resources/.resources.bib
+# with tags as BibTeX keywords. Nothing is ever pushed automatically.
+[projects.emotion]
+library = "~/GitRef"
+tags = ["paperfinder", "emotion"]
+review_threshold = 0.25   # relevance below this: logged, not inboxed
+auto_accept = false       # true: relevance>=0.85 AND corroboration>=2 go
+                          # straight into GitRef (still listed in the report)
+# auto_accept_relevance = 0.85
+# auto_accept_corroboration = 2.0
+
+[[projects.emotion.topics]]
+name = "embodied-emotions"
+query = "constructed emotion embodied emotion interoception"
+weight = 1.0
+
+[[projects.emotion.topics]]
+name = "consciousness"
+query = "consciousness neural correlates embodied cognition"
+weight = 0.9
+
+[[projects.emotion.topics]]
+name = "physio-synchrony"
+query = "physiological synchrony autonomic neural synchrony"
+weight = 1.0
+
+[[projects.emotion.topics]]
+name = "bci-hmi"
+query = "brain-computer interface human-machine interaction"
+weight = 0.7
+
+[[projects.emotion.topics]]
+name = "open-science"
+query = "open science reproducibility preregistration"
+weight = 0.6
+
+# A second project with its own GitRef folder would look like:
+# [projects.bci]
+# library = "~/GitRef-BCI"
+# tags = ["paperfinder", "bci"]
+# [[projects.bci.topics]]
+# name = "bci"
+# query = "brain-computer interface decoding"
