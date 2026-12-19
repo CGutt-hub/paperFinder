@@ -17,10 +17,43 @@ source is down or rate-limited, the run reports it as degraded and its
 watermark stays put; an empty inbox is shown as empty; if every source
 fails, the run fails loudly instead of inventing papers.
 
+## Surfaces: one program, three doors
+
+paperFinder is a downloadable program; everything else mirrors it.
+
+| Surface | What it is | GitRef write |
+|---|---|---|
+| **Desktop program** (this repo) | Nuitka onefile executable (Linux built, Windows via `build_windows.bat`) or `pip install .`; double-click = autostart | writes accepted papers directly into the project's GitRef library |
+| **Android APK** | planned: same engine on the phone, autostart poll on open | no local GitRef folder on the phone — BibTeX export is the bridge |
+| **Space mirror** | quick test surface on the phone, same logic, daily poll | export only, like the APK |
+
+The Space exists so the program can be tried in seconds; the repo
+program is the product. All surfaces share the same rule: real live
+data or an honest error — never seed/fallback/demo papers.
+
+## Autostart
+
+Opening means running. Starting the program without arguments (or
+`paperfinder serve`) immediately starts a live poll in the background
+and opens the local web UI in your browser; the inbox and the source
+status update visibly when the poll lands, degraded sources (e.g.
+HTTP 429) are shown with their real error and fetch time. A second
+click never double-polls. `--no-open` / `--no-autostart` opt out.
+
 ## Install
 
 Python ≥ 3.11, standard library only — no dependencies, no API keys
-required.
+required. Or build the executable:
+
+```bash
+./build_linux.sh      # -> dist/paperfinder (Nuitka onefile, with icon)
+build_windows.bat     # -> dist\paperfinder.exe (run on Windows;
+                      #    Nuitka does not cross-compile from Linux)
+```
+
+Android APK: not yet in this repo — the Space mirror covers phone
+testing until the APK lands; nothing here claims a phone run that did
+not happen.
 
 ```bash
 pip install .            # or: pip install git+https://github.com/CGutt-hub/paperFinder.git
@@ -56,7 +89,8 @@ paperfinder accept doi:10.xxxx/yyyy   # straight into the GitRef library
 paperfinder reject doi:10.xxxx/yyyy   # never resurfaces
 paperfinder status     # inbox counts, recent runs, source errors
 paperfinder search "neural-autonomic synchrony"   # one-off live search
-paperfinder serve      # local web UI (yellow-grey) on 127.0.0.1:7343
+paperfinder            # autostart: live poll + web UI opens in browser
+paperfinder serve      # same, explicit (yellow-grey, 127.0.0.1:7343)
 ```
 
 Continuous operation is a cron/systemd timer calling `paperfinder
