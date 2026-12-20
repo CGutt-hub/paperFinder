@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 """
 
-STATES = ("pending", "accepted", "rejected", "snoozed", "duplicate", "archived")
+STATES = ("pending", "accepted", "rejected", "snoozed", "duplicate", "archived", "quarantine")
 
 
 def _now() -> str:
@@ -76,8 +76,11 @@ class Store:
         if paper.relevance > existing.relevance:
             existing.relevance, existing.topic = paper.relevance, paper.topic
         from .scoring import corroboration, psi
+        from .screening import screen
         existing.corroboration = corroboration(existing)
-        existing.psi = psi(existing.relevance, existing.corroboration)
+        screen(existing)
+        existing.psi = psi(existing.relevance, existing.corroboration,
+                           existing.quality_score)
         self.conn.execute(
             "UPDATE papers SET data=?, relevance=?, corroboration=?, psi=? WHERE identity=?",
             (json.dumps(existing.to_dict()), existing.relevance,

@@ -30,6 +30,8 @@ class PollReport:
     merged: int = 0
     below_threshold: int = 0
     duplicates_in_library: int = 0
+    quarantined: int = 0
+    tiers: dict = field(default_factory=dict)
     auto_accepted: list[str] = field(default_factory=list)
     source_errors: dict[str, str] = field(default_factory=dict)
     sources_ok: list[str] = field(default_factory=list)
@@ -41,7 +43,11 @@ class PollReport:
     def summary(self) -> str:
         lines = [f"[{self.project}] {self.hits} hits, {self.new} new in inbox, "
                  f"{self.merged} merged echoes, {self.below_threshold} below threshold, "
-                 f"{self.duplicates_in_library} already in GitRef library"]
+                 f"{self.duplicates_in_library} already in GitRef library, "
+                 f"{self.quarantined} quarantined as likely slop"]
+        if self.tiers:
+            lines.append("  quality tiers: " + ", ".join(
+                f"{k}={v}" for k, v in sorted(self.tiers.items())))
         if self.auto_accepted:
             lines.append(f"  auto-accepted into GitRef: {', '.join(self.auto_accepted)}")
         for src, err in self.source_errors.items():
@@ -143,10 +149,19 @@ class Engine:
                 self.store.upsert(paper)
                 self.store.set_state(paper.identity, "duplicate")
                 continue
+            report.tiers[paper.quality_tier] = \
+                report.tiers.get(paper.quality_tier, 0) + 1
             result = self.store.upsert(paper)
             if result == "new":
+                if paper.quality_tier == "wahrscheinlich Slop":
+                    # Quarantine: labelled and visible, never auto-accepted,
+                    # never silently deleted — Cagatay decides.
+                    self.store.set_state(paper.identity, "quarantine")
+                    report.quarantined += 1
+                    continue
                 report.new += 1
                 if project.auto_accept \
+                        and paper.quality_tier == "vertrauenswürdig" \
                         and paper.relevance >= project.auto_accept_relevance \
                         and paper.corroboration >= project.auto_accept_corroboration:
                     added, _ = append_papers(project.library, [paper], project.tags)

@@ -181,6 +181,15 @@ says so. An empty library is an honest empty state, never demo data.
 | arXiv | preprints, early warning | none |
 | PubMed | biomedical/neuro, MeSH keywords | optional |
 | Europe PMC | biomedical + bioRxiv/medRxiv preprints | none |
+| DOAJ | curated OA journals, peer-review criteria checked | none |
+| CORE | broad OA full-text aggregator (echo-prone) | none |
+| Zenodo | repository records, self-archiving possible | none |
+| PsyArXiv (OSF) | psychology preprints, no peer review | none |
+| bioRxiv / medRxiv | biology/medicine preprints, no peer review | none |
+
+Each source carries a documented trust profile (curated / peer-reviewed /
+preprint / aggregator) in `paperfinder/screening.py`; aggregators count
+less for corroboration because their echoes are not independent evidence.
 
 All requests are polite: identifying User-Agent, size limits, timeouts,
 per-source error isolation, and rate-limit hygiene so HTTP 429 should
@@ -213,15 +222,35 @@ run retries — no data is invented to fill the gap.
   feeds). This confirms existence and metadata, **not** the paper's
   claims. Two papers on a topic are thematic convergence, not
   replication.
-- **Psi** — relevance gated by corroboration; the inbox sorts by it
-  and labels quadrants (`read-first`, `fresh-unconfirmed`, …).
+- **Psi** — relevance gated by corroboration *and* quality; the inbox
+  sorts by it and labels quadrants (`read-first`, `fresh-unconfirmed`, …).
+
+## Trust / slop screening
+
+Every paper is pre-screened by an explainable heuristic — no black box.
+Criteria include peer-review/venue status, DOAJ/PubMed indexing,
+Crossref registration, retraction/correction signals (Crossref
+`update-to`, OpenAlex `is_retracted`), citations, author/institution
+plausibility, abstract substance, methods/transparency signals
+(preregistration, data/code links), hype language and predatory-venue
+signals. The result is a tier — **vertrauenswürdig** (trusted),
+**prüfen** (check) or **wahrscheinlich Slop** (likely slop) — with the
+reason for every criterion visible in the inbox, the GitRef surface,
+`paperfinder digest` and the BibTeX `note`/`keywords` of accepted
+papers. Likely slop is **quarantined and labelled, never silently
+deleted and never auto-accepted**; the human decides. Preprints are
+labelled as preprints, not punished as slop. Existing GitRef stock can
+be screened with `paperfinder library --screen`, including retraction
+warnings. Screening is a heuristic for triage, **not a truth verdict**:
+it cannot see methods quality, data integrity or field-internal
+reputation, and a trusted tier still needs reading.
 
 ## Limits
 
-This does not find "all papers in the world". Coverage is what the six
+This does not find "all papers in the world". Coverage is what the twelve
 APIs index: humanities/social-science and non-English literature are
 underrepresented, abstracts are often missing, indexing lags by days,
-and quality/retraction status is mostly invisible to APIs. Relevance
+and quality/retraction status is only partly visible to APIs. Relevance
 means "title/abstract fits the topic", not "the paper is good" — the
 review inbox exists precisely for that judgment.
 

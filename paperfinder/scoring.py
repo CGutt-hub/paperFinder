@@ -25,14 +25,9 @@ be been being this that these those it its we our their they them he she his her
 not no than then thus however also using used use based study studies results
 show shows shown found effect effects role human humans""".split())
 
-SOURCE_INDEPENDENCE = {
-    "crossref": 1.0,      # publisher-registered DOI
-    "pubmed": 1.0,        # curated biomedical index
-    "arxiv": 0.8,         # primary preprint server
-    "europepmc": 0.8,     # ingests PubMed + preprints: partial echo
-    "openalex": 0.5,      # aggregates Crossref etc.: echo-prone
-    "semanticscholar": 0.5,
-}
+from .screening import SOURCE_PROFILES, screen
+
+SOURCE_INDEPENDENCE = {name: w for name, (_, w) in SOURCE_PROFILES.items()}
 
 
 def tokenize(text: str) -> list[str]:
@@ -66,15 +61,21 @@ def corroboration(paper: Paper) -> float:
     return round(sum(SOURCE_INDEPENDENCE.get(s, 0.5) for s in set(paper.sources)), 2)
 
 
-def psi(relevance_score: float, corroboration_score: float) -> float:
+def psi(relevance_score: float, corroboration_score: float,
+        quality_score: float = 0.5) -> float:
+    """Relevance gated by corroboration AND quality — without diluting
+    either: a relevant, corroborated but likely-slop paper is damped,
+    a trusted one is not inflated beyond its relevance."""
     gate = 0.55 + 0.45 * min(corroboration_score, 3.0) / 3.0
-    return round(relevance_score * gate, 4)
+    quality_gate = 0.65 + 0.35 * max(0.0, min(1.0, quality_score))
+    return round(relevance_score * gate * quality_gate, 4)
 
 
 def score_paper(paper: Paper, query: str, topic_weight: float = 1.0) -> Paper:
     paper.relevance = relevance(paper, query, topic_weight)
     paper.corroboration = corroboration(paper)
-    paper.psi = psi(paper.relevance, paper.corroboration)
+    screen(paper)
+    paper.psi = psi(paper.relevance, paper.corroboration, paper.quality_score)
     return paper
 
 

@@ -39,6 +39,10 @@ class Paper:
     psi: float = 0.0
     topic: str = ""
     project: str = ""
+    quality_score: float = 0.0
+    quality_tier: str = ""
+    quality_reasons: list[str] = field(default_factory=list)
+    signals: dict = field(default_factory=dict)  # trust signals from sources
 
     def __post_init__(self) -> None:
         self.doi = normalize_doi(self.doi)
@@ -78,6 +82,8 @@ class Paper:
             if k not in self.keywords:
                 self.keywords.append(k)
         self.cited_by_count = max(self.cited_by_count, other.cited_by_count)
+        for k, v in (other.signals or {}).items():
+            self.signals.setdefault(k, v)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

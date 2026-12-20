@@ -35,6 +35,9 @@ def _card(identity: str, paper: Paper) -> str:
         f"  {authors} ({paper.year or 'n.d.'}) {paper.venue}",
         f"  relevance={paper.relevance:.2f} corroboration={paper.corroboration:.1f} "
         f"psi={paper.psi:.2f} [{quadrant(paper)}] topic={paper.topic}",
+        f"  quality={paper.quality_tier or 'unscreened'} "
+        f"({paper.quality_score:.2f}): "
+        f"{'; '.join(paper.quality_reasons[:4])}",
         f"  sources={','.join(paper.sources)} doi={paper.doi or '-'} "
         f"arxiv={paper.arxiv_id or '-'}",
         f"  id={identity}",
@@ -139,6 +142,18 @@ def cmd_library(cfg: Config, args) -> int:
         return 1
     entries = search_entries(view.entries, args.query or "",
                              args.year or "", args.tag or "")
+    if getattr(args, "screen", False):
+        from .screening import screen_library_entry
+        for e in entries:
+            p = screen_library_entry(
+                {"title": e.title, "author": e.author, "year": e.year,
+                 "doi": e.doi, "journal": e.journal,
+                 "abstract": e.abstract, "eprint": e.eprint})
+            warn = " ⚠ RETRACTION" if p.quality_score == 0 else ""
+            print(f"[{e.key}] {p.quality_tier} ({p.quality_score:.2f})"
+                  f"{warn}: {'; '.join(p.quality_reasons[:3])}")
+        print("Screening ist eine Heuristik, kein Wahrheitsurteil.")
+        return 0
     for e in entries:
         files = f" files={','.join(e.files)}" if e.files else ""
         print(f"[{e.key}] {e.title} ({e.year or 'n.d.'}) "
@@ -147,6 +162,36 @@ def cmd_library(cfg: Config, args) -> int:
           f"{view.library}/resources/")
     if view.orphan_files:
         print(f"Dateien ohne BibTeX-Eintrag: {', '.join(view.orphan_files)}")
+    return 0
+
+
+def cmd_digest(cfg: Config, args) -> int:
+    """Inbox digest with quality tiers (Markdown or CSV)."""
+    store = Store(cfg.db_path)
+    project = _project(cfg, args.project)
+    items = (store.inbox(project.name, limit=200)
+             + store.inbox(project.name, state="quarantine", limit=200))
+    if args.format == "csv":
+        print("tier,quality,psi,relevance,corroboration,year,title,doi,sources,reasons")
+        for _, p in items:
+            row = [p.quality_tier, f"{p.quality_score:.2f}", f"{p.psi:.2f}",
+                   f"{p.relevance:.2f}", f"{p.corroboration:.1f}",
+                   str(p.year or ""), '"' + p.title.replace('"', "'") + '"',
+                   p.doi, "+".join(p.sources),
+                   '"' + "; ".join(p.quality_reasons).replace('"', "'") + '"']
+            print(",".join(row))
+    else:
+        print(f"# paperFinder Digest — {project.name}")
+        print("Screening ist eine erklärbare Heuristik, kein Wahrheitsurteil. "
+              "Quarantäne = gekennzeichnet, nicht gelöscht.")
+        for tier in ("vertrauenswürdig", "prüfen", "wahrscheinlich Slop"):
+            group = [p for _, p in items if p.quality_tier == tier]
+            print(f"\n## {tier} ({len(group)})")
+            for p in group:
+                print(f"- **{p.title}** ({p.year or 'n.d.'}) "
+                      f"Q={p.quality_score:.2f} Psi={p.psi:.2f} "
+                      f"DOI={p.doi or '-'} — "
+                      f"{'; '.join(p.quality_reasons[:3])}")
     return 0
 
 
@@ -253,7 +298,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("query", nargs="?", help="free-text filter")
     p.add_argument("--year")
     p.add_argument("--tag")
+    p.add_argument("--screen", action="store_true",
+                   help="existing stock through trust/slop screening "
+                        "(incl. retraction warnings)")
     p.set_defaults(fn=cmd_library)
+
+    p = sub.add_parser("digest", help="inbox digest with quality tiers")
+    p.add_argument("--project")
+    p.add_argument("--format", choices=["md", "csv"], default="md")
+    p.set_defaults(fn=cmd_digest)
 
     p = sub.add_parser("status", help="inbox counts and recent poll runs")
     p.set_defaults(fn=cmd_status)

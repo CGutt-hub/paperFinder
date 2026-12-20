@@ -41,7 +41,7 @@ class OpenAlex:
             "search": query, "per-page": min(limit, 50),
             "filter": f"from_publication_date:{since.isoformat()}",
             "select": "id,doi,title,authorships,publication_year,primary_location,"
-                      "abstract_inverted_index,cited_by_count,type,keywords,open_access",
+                      "abstract_inverted_index,cited_by_count,type,keywords,open_access,is_retracted,authorships",
         }
         if self.http.contact_email:
             params["mailto"] = self.http.contact_email
@@ -67,6 +67,10 @@ class OpenAlex:
                 abstract=abstract, type=w.get("type") or "",
                 keywords=[k.get("display_name", "") for k in w.get("keywords", [])],
                 cited_by_count=w.get("cited_by_count") or 0,
+                signals={"retracted": bool(w.get("is_retracted")),
+                         "oa_status": (w.get("open_access") or {}).get("oa_status", ""),
+                         "institutions": any(a.get("institutions")
+                                             for a in w.get("authorships", []))},
                 sources=[self.name]))
         return [p for p in papers if p.title]
 
@@ -81,7 +85,7 @@ class Crossref:
         params = {
             "query.bibliographic": query, "rows": min(limit, 50),
             "filter": f"from-pub-date:{since.isoformat()},type:journal-article",
-            "select": "DOI,title,author,published,container-title,abstract,type,URL,is-referenced-by-count",
+            "select": "DOI,title,author,published,container-title,abstract,type,URL,is-referenced-by-count,update-to,relation,license",
             "sort": "relevance",
         }
         if self.http.contact_email:
@@ -101,6 +105,11 @@ class Crossref:
                 abstract=_strip_jats(it.get("abstract") or ""),
                 type=it.get("type") or "",
                 cited_by_count=it.get("is-referenced-by-count") or 0,
+                signals={"crossref_registered": True,
+                         "retracted": any("retract" in (u.get("type") or "")
+                                          for u in it.get("update-to") or []),
+                         "correction": any("correct" in (u.get("type") or "")
+                                           for u in it.get("update-to") or [])},
                 sources=[self.name]))
         return [p for p in papers if p.title]
 
@@ -179,6 +188,7 @@ class Arxiv:
                 url=entry_id, pdf_url=f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else "",
                 venue="arXiv", abstract=text("atom:summary"), type="preprint",
                 keywords=[c.get("term", "") for c in entry.findall("atom:category", self.NS)],
+                signals={"preprint": True, "has_fulltext": True},
                 sources=[self.name]))
         return [p for p in papers if p.title]
 
@@ -271,12 +281,200 @@ class EuropePMC:
                 type=it.get("pubType") or "",
                 keywords=(it.get("keywordList") or {}).get("keyword", []),
                 cited_by_count=it.get("citedByCount") or 0,
+                signals={"oa_status": "open" if it.get("isOpenAccess") == "Y" else "",
+                         "has_fulltext": it.get("inEPMC") == "Y" or it.get("inPMC") == "Y",
+                         "preprint": "preprint" in (it.get("pubType") or "").lower()},
                 sources=[self.name]))
         return [p for p in papers if p.title]
 
 
+class DOAJ:
+    """Directory of Open Access Journals — curated, peer-review checked."""
+    name = "doaj"
+
+    def __init__(self, http: HttpClient):
+        self.http = http
+
+    def search(self, query: str, since: date, limit: int) -> list[Paper]:
+        url = ("https://doaj.org/api/search/articles/"
+               + Q(query) + "?" + urllib.parse.urlencode(
+                   {"pageSize": min(limit, 50), "sort": "created_date:desc"}))
+        data = self.http.get_json(self.name, url)
+        papers = []
+        for it in data.get("results", []):
+            b = it.get("bibjson") or {}
+            year = _year(b.get("year"))
+            if year and year < since.year:
+                continue
+            doi = next((i.get("id", "") for i in b.get("identifier", [])
+                        if i.get("type") == "doi"), "")
+            papers.append(Paper(
+                title=b.get("title") or "",
+                authors=[a.get("name", "") for a in b.get("author", []) if a.get("name")],
+                year=year, doi=doi,
+                url=(b.get("link") or [{}])[0].get("url", "") if b.get("link") else "",
+                venue=(b.get("journal") or {}).get("title", ""),
+                abstract=b.get("abstract") or "", type="journal-article",
+                keywords=b.get("keywords") or [],
+                signals={"doaj_indexed": True, "oa_status": "open",
+                         "institutions": any(a.get("affiliation")
+                                             for a in b.get("author", []))},
+                sources=[self.name]))
+        return [p for p in papers if p.title]
+
+
+class CORE:
+    """CORE OA aggregator — broad full-text coverage, echo-prone."""
+    name = "core"
+
+    def __init__(self, http: HttpClient):
+        self.http = http
+
+    def search(self, query: str, since: date, limit: int) -> list[Paper]:
+        params = {"q": f'({query}) AND yearPublished>={since.year}',
+                  "limit": min(limit, 50)}
+        url = "https://api.core.ac.uk/v3/search/works?" + urllib.parse.urlencode(params)
+        data = self.http.get_json(self.name, url)
+        papers = []
+        for it in data.get("results", []):
+            papers.append(Paper(
+                title=it.get("title") or "",
+                authors=[a.get("name", "") for a in it.get("authors", []) if a.get("name")],
+                year=_year(it.get("yearPublished")), doi=it.get("doi") or "",
+                arxiv_id=it.get("arxivId") or "",
+                url=it.get("downloadUrl") or "",
+                pdf_url=it.get("downloadUrl") or "",
+                venue=(it.get("journals") or [{}])[0].get("title", "")
+                      if it.get("journals") else (it.get("publisher") or ""),
+                abstract=it.get("abstract") or "",
+                type=it.get("documentType") or "",
+                cited_by_count=it.get("citationCount") or 0,
+                signals={"oa_status": "open", "has_fulltext": bool(it.get("fullText"))},
+                sources=[self.name]))
+        return [p for p in papers if p.title]
+
+
+class Zenodo:
+    """Zenodo repository — self-archiving possible, trust accordingly."""
+    name = "zenodo"
+
+    def __init__(self, http: HttpClient):
+        self.http = http
+
+    def search(self, query: str, since: date, limit: int) -> list[Paper]:
+        params = {"q": query, "size": min(limit, 50), "type": "publication",
+                  "sort": "mostrecent"}
+        url = "https://zenodo.org/api/records?" + urllib.parse.urlencode(params)
+        data = self.http.get_json(self.name, url)
+        papers = []
+        for hit in (data.get("hits") or {}).get("hits", []):
+            m = hit.get("metadata") or {}
+            year = _year(m.get("publication_date"))
+            if year and year < since.year:
+                continue
+            papers.append(Paper(
+                title=m.get("title") or "",
+                authors=[c.get("name", "") for c in m.get("creators", []) if c.get("name")],
+                year=year, doi=hit.get("doi") or "",
+                url=f"https://zenodo.org/records/{hit.get('id', '')}",
+                venue=(m.get("journal") or {}).get("title", "") or "Zenodo",
+                abstract=_strip_jats(m.get("description") or ""),
+                type=(m.get("resource_type") or {}).get("subtype", "publication"),
+                keywords=m.get("keywords") or [],
+                signals={"oa_status": m.get("access_right", ""),
+                         "institutions": any(c.get("affiliation")
+                                             for c in m.get("creators", []))},
+                sources=[self.name]))
+        return [p for p in papers if p.title]
+
+
+class PsyArXiv:
+    """PsyArXiv preprints via OSF — psychology-relevant, no peer review."""
+    name = "psyarxiv"
+
+    def __init__(self, http: HttpClient):
+        self.http = http
+
+    def search(self, query: str, since: date, limit: int) -> list[Paper]:
+        terms = [t for t in query.split() if len(t) > 3][:3]
+        params = {"filter[provider]": "psyarxiv", "page[size]": min(limit, 50),
+                  "sort": "-date_created"}
+        if terms:
+            params["filter[title][icontains]"] = terms[0]
+        url = "https://api.osf.io/v2/preprints/?" + urllib.parse.urlencode(params)
+        data = self.http.get_json(self.name, url)
+        papers = []
+        for it in data.get("data", []):
+            a = it.get("attributes") or {}
+            created = a.get("date_created") or ""
+            if created[:10] < since.isoformat():
+                continue
+            papers.append(Paper(
+                title=a.get("title") or "", authors=[],
+                year=_year(created), doi=a.get("doi") or "",
+                url=f"https://osf.io/preprints/psyarxiv/{it.get('id', '')}",
+                venue="PsyArXiv", abstract=a.get("description") or "",
+                type="preprint", keywords=a.get("tags") or [],
+                signals={"preprint": True, "oa_status": "open"},
+                sources=[self.name]))
+        return [p for p in papers if p.title]
+
+
+class _BioMedRxiv:
+    """bioRxiv/medRxiv details API: interval listing, local term filter."""
+    server = "biorxiv"
+    venue = "bioRxiv"
+
+    def __init__(self, http: HttpClient):
+        self.http = http
+
+    def search(self, query: str, since: date, limit: int) -> list[Paper]:
+        from datetime import date as _date
+        terms = [t.lower() for t in query.split() if len(t) > 3]
+        papers, cursor = [], 0
+        for _ in range(4):  # bounded scan, honest about it
+            url = (f"https://api.biorxiv.org/details/{self.server}/"
+                   f"{since.isoformat()}/{_date.today().isoformat()}/{cursor}/json")
+            data = self.http.get_json(self.name, url)
+            batch = data.get("collection") or []
+            if not batch:
+                break
+            for it in batch:
+                hay = (it.get("title", "") + " " + it.get("abstract", "")).lower()
+                if terms and not any(t in hay for t in terms):
+                    continue
+                papers.append(Paper(
+                    title=it.get("title") or "",
+                    authors=[a.strip() for a in (it.get("authors") or "").split(";")
+                             if a.strip()],
+                    year=_year(it.get("date")), doi=it.get("doi") or "",
+                    url=f"https://doi.org/{it.get('doi', '')}" if it.get("doi") else "",
+                    venue=self.venue, abstract=it.get("abstract") or "",
+                    type="preprint",
+                    signals={"preprint": True, "oa_status": "open",
+                             "institutions": bool(it.get("author_corresponding_institution"))},
+                    sources=[self.name]))
+                if len(papers) >= limit:
+                    return papers
+            cursor += len(batch)
+        return papers
+
+
+class BioRxiv(_BioMedRxiv):
+    name = "biorxiv"
+    server = "biorxiv"
+    venue = "bioRxiv"
+
+
+class MedRxiv(_BioMedRxiv):
+    name = "medrxiv"
+    server = "medrxiv"
+    venue = "medRxiv"
+
+
 ADAPTERS = {cls.name: cls for cls in
-            [OpenAlex, Crossref, SemanticScholar, Arxiv, PubMed, EuropePMC]}
+            [OpenAlex, Crossref, SemanticScholar, Arxiv, PubMed, EuropePMC,
+             DOAJ, CORE, Zenodo, PsyArXiv, BioRxiv, MedRxiv]}
 
 
 def make_adapters(names: list[str], http: HttpClient) -> dict:
