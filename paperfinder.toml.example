@@ -22,7 +22,8 @@ autostart_cooldown_minutes = 360
 
 lookback_days = 30        # first run / new topic: how far back to search
 limit_per_query = 25      # max hits per source x topic per poll
-sources = ["openalex", "crossref", "semanticscholar", "arxiv", "pubmed", "europepmc"]
+sources = ["openalex", "crossref", "semanticscholar", "arxiv", "pubmed",
+           "europepmc", "doaj", "core", "zenodo", "psyarxiv", "biorxiv", "medrxiv"]
 # state_dir = "~/.local/share/paperfinder"   # SQLite inbox/watermarks
 
 # One project = one GitRef library folder + its own topics and tags.

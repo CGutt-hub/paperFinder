@@ -14,7 +14,8 @@ DEFAULT_TOPICS = [
     {"name": "open-science", "query": "open science reproducibility preregistration", "weight": 0.6},
 ]
 
-ALL_SOURCES = ["openalex", "crossref", "semanticscholar", "arxiv", "pubmed", "europepmc"]
+ALL_SOURCES = ["openalex", "crossref", "semanticscholar", "arxiv", "pubmed",
+               "europepmc", "doaj", "core", "zenodo", "psyarxiv", "biorxiv", "medrxiv"]
 
 # Optional API keys: environment wins over config file. Keys raise rate
 # limits but are never required, never logged, and must never be committed

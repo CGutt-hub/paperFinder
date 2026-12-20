@@ -36,6 +36,12 @@ SOURCE_INTERVALS = {
     "arxiv": 3.0,             # arXiv asks for one request every 3 seconds
     "pubmed": 0.4,            # NCBI: 3 req/s without key, 10 with
     "europepmc": 0.5,
+    "doaj": 0.5,
+    "core": 1.0,
+    "zenodo": 0.5,
+    "psyarxiv": 0.5,
+    "biorxiv": 1.0,
+    "medrxiv": 1.0,
 }
 DEFAULT_INTERVAL = 0.5
 MAX_BACKOFF_WAIT = 30.0       # never block a poll longer than this per retry

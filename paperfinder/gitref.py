@@ -109,14 +109,21 @@ def to_bibtex(paper: Paper, key: str, tags: list[str]) -> str:
     f("doi", paper.doi)
     f("url", paper.url or (f"https://doi.org/{paper.doi}" if paper.doi else ""))
     f("abstract", paper.abstract[:2000])
-    all_tags = list(dict.fromkeys(tags + ([paper.topic] if paper.topic else [])))
+    tier_tag = {"vertrauenswürdig": "quality:trusted",
+                "prüfen": "quality:check",
+                "wahrscheinlich Slop": "quality:likely-slop"}.get(paper.quality_tier)
+    all_tags = list(dict.fromkeys(
+        tags + ([paper.topic] if paper.topic else [])
+        + ([tier_tag] if tier_tag else [])))
     if all_tags:
         f("keywords", ", ".join(all_tags))
     # Provenance: auditable origin of this entry, ignored by GitRef.
     f("note", f"paperFinder: project={paper.project}, topic={paper.topic}, "
               f"found={date.today().isoformat()}, relevance={paper.relevance:.2f}, "
               f"corroboration={paper.corroboration:.1f}, "
-              f"sources={','.join(paper.sources)}")
+              f"sources={','.join(paper.sources)}, "
+              f"quality={paper.quality_tier} ({paper.quality_score:.2f}): "
+              f"{'; '.join(paper.quality_reasons[:6])}")
     if paper.arxiv_id:
         f("eprint", paper.arxiv_id)
         f("eprinttype", "arxiv")

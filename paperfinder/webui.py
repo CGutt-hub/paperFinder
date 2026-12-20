@@ -123,6 +123,9 @@ text-decoration:none}
 padding:.05rem .4rem;font-size:.75em}
 .badge.grey{background:#555;color:#eee}
 .badge.new{background:#7a9a2e;color:#0f0f0f}
+.badge.trusted{background:#7a9a2e;color:#0f0f0f}
+.badge.check{background:#c9a227;color:#0f0f0f}
+.badge.slop{background:#a33;color:#fff}
 button{background:#2a2a2a;color:#d8d8d8;border:1px solid #555;border-radius:4px;
 padding:.5rem 1rem;cursor:pointer;min-height:2.6rem}
 button:hover{border-color:#c9a227;color:#c9a227}
@@ -224,7 +227,8 @@ def _center(project, view_name, query, annotated, library, selected):
     if view_name == "inbox":
         shown = [(i, p, k) for i, p, k in annotated
                  if not query or query.lower() in
-                 (p.title + " " + " ".join(p.authors)).lower()]
+                 (p.title + " " + " ".join(p.authors)).lower()
+                 or query.lower() in p.quality_tier.lower()]
         if not shown:
             items.append("<p>Inbox leer — keine Ersatzdaten. "
                          "Autostart-Poll siehe Status oben.</p>")
@@ -232,6 +236,11 @@ def _center(project, view_name, query, annotated, library, selected):
             badge = (f'<span class="badge grey">bereits in Library: '
                      f'{_esc(library_key)}</span>' if library_key
                      else '<span class="badge new">neu</span>')
+            tier_cls = {"vertrauenswürdig": "trusted", "prüfen": "check",
+                        "wahrscheinlich Slop": "slop"}.get(p.quality_tier, "grey")
+            if p.quality_tier:
+                badge += (f' <span class="badge {tier_cls}">'
+                          f'{_esc(p.quality_tier)} {p.quality_score:.2f}</span>')
             cls = "item active" if selected == identity else "item"
             items.append(f"""<div class="{cls}" onclick="location.href='{_url(project=project.name, view='inbox', q=query, sel=identity)}'">
 <strong>{_esc(p.title)}</strong> {badge}
@@ -321,7 +330,10 @@ def _right(project, view_name, selected, annotated, library, message=""):
 {_esc(p.venue)}<br>{doi}<br>
 Relevanz {p.relevance:.2f} · Corroboration {p.corroboration:.1f} ·
 Psi {p.psi:.2f} · Thema {_esc(p.topic)} ·
-Quellen {_esc(', '.join(p.sources))}</p>
+Quellen {_esc(', '.join(p.sources))}<br>
+Qualität: <strong>{_esc(p.quality_tier or 'unscreened')}</strong>
+({p.quality_score:.2f}) — Screening-Heuristik, kein Wahrheitsurteil</p>
+<ul class="meta">{''.join(f'<li>{_esc(r)}</li>' for r in p.quality_reasons)}</ul>
 <p>{_esc(p.abstract or 'Kein Abstract von den Quellen geliefert.')}</p>
 {pdf}{actions}"""
     entry = next((e for e in library.entries if e.key == selected), None)
@@ -379,6 +391,7 @@ def _page(cfg, project, view_name, query, selected, message=""):
     store = Store(cfg.db_path)
     try:
         items = store.inbox(project.name, limit=100)
+        items += store.inbox(project.name, state="quarantine", limit=100)
         dup_items = store.inbox(project.name, state="duplicate", limit=100)
     finally:
         store.close()

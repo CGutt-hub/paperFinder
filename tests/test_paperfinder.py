@@ -456,3 +456,59 @@ class TestExternalChangeGuard(unittest.TestCase):
             # fresh fingerprint saves fine
             fresh = entry_fingerprint(load_library(lib)[0])
             update_entry(lib, "barrett2024", {"note": "ok"}, expected=fresh)
+
+
+class TestScreening(unittest.TestCase):
+    def test_trusted_paper_scores_high_with_reasons(self):
+        from paperfinder.screening import screen
+        p = paper(doi="10.1000/abc", venue="Nature Human Behaviour",
+                  authors=["A One", "B Two"], cited_by_count=80,
+                  abstract=" ".join(["preregistered participants sample"] * 40),
+                  sources=["crossref", "pubmed", "doaj"],
+                  signals={"doaj_indexed": True, "institutions": True})
+        screen(p)
+        self.assertEqual(p.quality_tier, "vertrauenswürdig")
+        self.assertTrue(any("DOAJ" in r for r in p.quality_reasons))
+
+    def test_slop_signals_quarantine_tier(self):
+        from paperfinder.screening import screen
+        p = Paper(title="Revolutionary miracle cure guaranteed",
+                  authors=[], abstract="Shocking secret.", sources=["zenodo"])
+        screen(p)
+        self.assertEqual(p.quality_tier, "wahrscheinlich Slop")
+        self.assertTrue(p.quality_reasons)
+
+    def test_retraction_is_hard_quarantine(self):
+        from paperfinder.screening import screen
+        p = paper(signals={"retracted": True}, sources=["crossref"])
+        screen(p)
+        self.assertEqual(p.quality_score, 0.0)
+        self.assertIn("RETRACTION", p.quality_reasons[0])
+
+    def test_preprint_labelled_not_punished_as_slop(self):
+        from paperfinder.screening import screen
+        p = paper(venue="PsyArXiv", type="preprint", sources=["psyarxiv"],
+                  signals={"preprint": True},
+                  abstract=" ".join(["embodied emotion interoception"] * 40))
+        screen(p)
+        self.assertNotEqual(p.quality_tier, "wahrscheinlich Slop")
+        self.assertTrue(any("Preprint" in r for r in p.quality_reasons))
+
+    def test_psi_quality_gate_damps_slop(self):
+        self.assertLess(psi(0.9, 2.0, 0.1), psi(0.9, 2.0, 0.9))
+
+    def test_new_sources_registered_with_profiles(self):
+        from paperfinder.sources import ADAPTERS
+        from paperfinder.screening import SOURCE_PROFILES
+        for name in ("doaj", "core", "zenodo", "psyarxiv", "biorxiv", "medrxiv"):
+            self.assertIn(name, ADAPTERS)
+            self.assertIn(name, SOURCE_PROFILES)
+
+    def test_bibtex_carries_tier_and_reasons(self):
+        from paperfinder.gitref import to_bibtex
+        from paperfinder.screening import screen
+        p = paper(doi="10.1000/abc", venue="Journal", sources=["crossref"])
+        screen(p)
+        bib = to_bibtex(p, "barrett2024", ["paperfinder"])
+        self.assertIn("quality:", bib)
+        self.assertIn(p.quality_tier, bib)
