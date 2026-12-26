@@ -15,7 +15,7 @@ from datetime import date
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from .models import Paper, normalize_doi, normalize_title
+from .models import Paper, author_surname, normalize_doi, normalize_title, transliterate
 
 BIB_REL = Path("resources") / ".resources.bib"
 
@@ -63,7 +63,7 @@ def find_duplicate(entries: list[dict], paper: Paper) -> dict | None:
         if paper.arxiv_id and e.get("eprint", "").strip() == paper.arxiv_id:
             return e
     title_norm = " ".join(normalize_title(paper.title))
-    surname = paper.authors[0].split()[-1].lower() if paper.authors else ""
+    surname = author_surname(paper.authors[0]).lower() if paper.authors else ""
     for e in entries:
         other = " ".join(normalize_title(e.get("title", "")))
         if not other:
@@ -77,23 +77,49 @@ def find_duplicate(entries: list[dict], paper: Paper) -> dict | None:
 
 
 def make_key(paper: Paper, taken: set[str]) -> str:
-    """Same scheme as GitRef metadata._make_key: lastname+year+suffix."""
-    last = re.sub(r"[^a-z]", "", (paper.authors[0].split()[-1]
-                  if paper.authors else (paper.title.split() or ["x"])[0]).lower())
+    """GitRef scheme lastname+year+suffix, with the surname taken
+    correctly from comma-form authors ('Barrett, Lisa' -> barrett,
+    not lisa) and transliterated (Müller -> mueller, not mller).
+    GitRef's own _make_key is naive here; the key stays lastname+year,
+    it just names the actual lastname."""
+    raw = author_surname(paper.authors[0]) if paper.authors else \
+        (paper.title.split() or ["x"])[0]
+    last = re.sub(r"[^a-z]", "", transliterate(raw)) or "x"
     base = f"{last}{paper.year or ''}"
-    key, suffix = base, ord("a")
-    while key in taken:
-        key = f"{base}{chr(suffix)}"
-        suffix += 1
-    return key
+    if base not in taken:
+        return base
+    # a..z, then aa, ab, ... (chr() past 'z' would emit { | } keys)
+    n = 0
+    while True:
+        suffix, m = "", n
+        while True:
+            suffix = chr(ord("a") + m % 26) + suffix
+            m = m // 26 - 1
+            if m < 0:
+                break
+        if f"{base}{suffix}" not in taken:
+            return f"{base}{suffix}"
+        n += 1
 
 
 def _escape(value: str) -> str:
     return value.replace("{", "(").replace("}", ")").strip()
 
 
+PREPRINT_VENUES = {"arxiv", "biorxiv", "medrxiv", "psyarxiv"}
+
+
 def to_bibtex(paper: Paper, key: str, tags: list[str]) -> str:
-    etype = "article" if (paper.venue and paper.venue != "arXiv") or paper.doi else "misc"
+    # A preprint server is not a journal: @misc + howpublished, never
+    # @article with journal={bioRxiv}. A DOI alone does not make an
+    # article either (Zenodo/preprint DOIs exist).
+    venue_l = (paper.venue or "").lower()
+    is_preprint = venue_l in PREPRINT_VENUES or \
+        "preprint" in (paper.type or "").lower() or \
+        bool(paper.signals.get("preprint"))
+    journal = paper.venue if paper.venue and not is_preprint and \
+        venue_l not in ("zenodo",) else ""
+    etype = "article" if journal else "misc"
     lines = [f"@{etype}{{{key},"]
 
     def f(name: str, value) -> None:
@@ -104,8 +130,10 @@ def to_bibtex(paper: Paper, key: str, tags: list[str]) -> str:
     if paper.authors:
         f("author", " and ".join(paper.authors))
     f("year", paper.year)
-    if paper.venue and paper.venue != "arXiv":
-        f("journal", paper.venue)
+    if journal:
+        f("journal", journal)
+    elif is_preprint and paper.venue:
+        f("howpublished", paper.venue)
     f("doi", paper.doi)
     f("url", paper.url or (f"https://doi.org/{paper.doi}" if paper.doi else ""))
     f("abstract", paper.abstract[:2000])

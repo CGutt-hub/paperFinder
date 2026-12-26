@@ -1,8 +1,14 @@
 # paperFinder
 
+Version 1.1.0 (2026-12-26 optimization round: screening false-positive fixes, echo-safe signal merge, PubMed identity fix, per-project inbox, APK quality/quarantine parity — see `docs/evolution-log.md`).
+
 Continuously finds topic-relevant papers across public academic APIs and
 feeds them — through a review inbox, never unfiltered — into
 [GitRef](https://github.com/CGutt-hub/GitRef) libraries.
+BibTeX keys are lastname+year with the surname taken correctly from
+comma-form authors (`Barrett, Lisa` → `barrett2024`) and transliterated
+(`Müller` → `mueller2024`); GitRef's own key maker is naive here, the
+scheme is the same, the lastname is the actual one.
 
 The engine is distillwire's sibling: polling with watermarks, provenance
 for every hit, and **Salience ≠ Corroboration**. Relevance (topic fit)
@@ -56,7 +62,8 @@ build_windows.bat     # -> dist\paperfinder.exe (run on Windows;
 Android APK: built from `android/` (Chaquopy packages the exact
 `paperfinder/` engine — no mobile fork), debug-signed for sideloading,
 arm64-v8a, minSdk 26. Opening the app autostarts a live poll; the
-review inbox (accept/reject/snooze) works on-device and accepted
+review inbox (accept/reject/snooze, quality tier + reasons and the
+quarantine list visible and decidable) works on-device and accepted
 papers collect in an on-device export library in GitRef's BibTeX
 format — the BibTeX export is the bridge, because the phone has no
 local GitRef folder. Status, honestly: APK built and manifest-checked
@@ -120,11 +127,14 @@ Continuous operation is a cron/systemd timer calling `paperfinder
 poll` (daily is plenty; papers are not news). Each source × topic has
 a watermark in SQLite (`~/.local/share/paperfinder/`), with a 7-day
 overlap re-scan that dedupe absorbs. Rejected papers stay rejected;
-papers already in the GitRef library are closed as duplicates.
+papers already in the GitRef library are closed as duplicates. If a
+source × topic hits `limit_per_query`, the poll report says TRUNCATED
+instead of implying the window was fully fetched.
 
 Auto-accept is opt-in per project (`auto_accept = true`): only papers
-with relevance ≥ 0.85 **and** corroboration ≥ 2 go straight into
-GitRef, and they are always listed in the poll report.
+with relevance ≥ 0.85, corroboration ≥ 2 **and** quality tier
+*vertrauenswürdig* go straight into GitRef, and they are always listed
+in the poll report. Likely slop is never auto-accepted.
 
 ## Architecture principle: UI is an add-on, the folder is the core
 
@@ -219,9 +229,11 @@ run retries — no data is invented to fill the gap.
 - **Corroboration** — weighted count of independent registries
   confirming the record (Crossref/PubMed 1.0, arXiv/Europe PMC 0.8,
   OpenAlex/Semantic Scholar 0.5 because they ingest overlapping
-  feeds). This confirms existence and metadata, **not** the paper's
-  claims. Two papers on a topic are thematic convergence, not
-  replication.
+  feeds), with pairwise echo discounts where one index ingests another
+  (Europe PMC after PubMed/bioRxiv/medRxiv counts 0.3, Semantic
+  Scholar/OpenAlex after arXiv 0.25). This confirms existence and
+  metadata, **not** the paper's claims. Two papers on a topic are
+  thematic convergence, not replication.
 - **Psi** — relevance gated by corroboration *and* quality; the inbox
   sorts by it and labels quadrants (`read-first`, `fresh-unconfirmed`, …).
 
@@ -230,7 +242,10 @@ run retries — no data is invented to fill the gap.
 Every paper is pre-screened by an explainable heuristic — no black box.
 Criteria include peer-review/venue status, DOAJ/PubMed indexing,
 Crossref registration, retraction/correction signals (Crossref
-`update-to`, OpenAlex `is_retracted`), citations, author/institution
+`updated-by`/`update-to`, OpenAlex `is_retracted`, retraction-notice
+title patterns — a paper *about* retractions or socially withdrawn
+children is legitimate research and never hard-quarantined by
+substring), citations, author/institution
 plausibility, abstract substance, methods/transparency signals
 (preregistration, data/code links), hype language and predatory-venue
 signals. The result is a tier — **vertrauenswürdig** (trusted),
@@ -238,8 +253,13 @@ signals. The result is a tier — **vertrauenswürdig** (trusted),
 reason for every criterion visible in the inbox, the GitRef surface,
 `paperfinder digest` and the BibTeX `note`/`keywords` of accepted
 papers. Likely slop is **quarantined and labelled, never silently
-deleted and never auto-accepted**; the human decides. Preprints are
-labelled as preprints, not punished as slop. Existing GitRef stock can
+deleted and never auto-accepted**; the human decides. Quarantine
+follows the current screening in both directions on re-poll (a
+retraction signal arriving via a later echo quarantines a pending
+paper; a paper that now screens clean returns to pending; decided
+papers never move). Preprints are labelled as preprints, not
+punished as slop, and enter GitRef as `@misc` + `howpublished`, never
+as `@article` with a preprint server as journal. Existing GitRef stock can
 be screened with `paperfinder library --screen`, including retraction
 warnings. Screening is a heuristic for triage, **not a truth verdict**:
 it cannot see methods quality, data integrity or field-internal
@@ -262,6 +282,15 @@ review inbox exists precisely for that judgment.
 They still work with their `requirements.txt`; the `paperfinder/`
 package is the continuous, GitRef-feeding engine and needs none of
 those dependencies.
+
+## License
+
+No license file yet — that is a deliberate open decision, not an
+oversight to silently fix: without a license, default copyright
+applies (all rights reserved). Choosing e.g. MIT/Apache-2.0 (permissive,
+reuse-friendly) vs. GPL-3.0 (copyleft) is the maintainer's call; this
+README only names the gap so nobody assumes reuse rights that were
+never granted.
 
 ## Development
 

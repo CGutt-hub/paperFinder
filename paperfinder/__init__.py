@@ -3,4 +3,4 @@
 Real API data only. No fallback, seed, or demo data in the product path.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

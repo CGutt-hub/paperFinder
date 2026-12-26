@@ -37,6 +37,17 @@ TIER_SLOP = "wahrscheinlich Slop"
 
 _HYPE = ("revolutionary", "groundbreaking", "miracle", "cure-all",
          "100%", "guaranteed", "secret", "shocking", "paradigm-shattering")
+# Word-boundary hype: substring matching flagged "secretion" as "secret".
+_HYPE_RE = re.compile(r"\b(" + "|".join(re.escape(h) for h in _HYPE) + r")\b")
+# Retraction is a notice, not a topic: only title patterns that mark the
+# record itself as retracted/withdrawn count. "Socially withdrawn
+# children" and "Why papers get retracted" are legitimate research and
+# must never hard-quarantine; registry signals carry the real verdict.
+_RETRACTION_TITLE_RE = re.compile(
+    r"^\s*(\[\s*(retracted|withdrawn)\s*\]|"
+    r"(retraction|withdrawal|retracted|withdrawn)\s*(notice)?\s*[:\u2014\-])",
+    re.IGNORECASE)
+REPOSITORY_VENUES = {"zenodo", "osf", "figshare", "ssrn"}
 _METHOD_WORDS = ("randomi", "preregist", "registered report", "open data",
                  "data availability", "code availability", "replication",
                  "meta-analysis", "systematic review", "sample", "participants")
@@ -63,19 +74,26 @@ def screen(paper: Paper) -> Paper:
     title_l = paper.title.lower()
     abstract_l = (paper.abstract or "").lower()
 
-    if sig.get("retracted") or "retracted" in title_l or \
-            "withdrawn" in title_l or "retraction" in (paper.type or "").lower():
+    if sig.get("retracted") or _RETRACTION_TITLE_RE.search(paper.title) or \
+            "retraction" in (paper.type or "").lower() or \
+            (paper.type or "").lower() in ("withdrawn", "retracted"):
         paper.quality_score = 0.0
         paper.quality_tier = TIER_SLOP
         paper.quality_reasons = ["RETRACTION/WITHDRAWAL-Signal — "
                                  "sofort prüfen, nicht zitieren"]
         return paper
     if sig.get("correction"):
-        add(-0.15, "Correction/Update zum Paper registriert")
+        # A registered correction is transparency, not slop evidence.
+        add(-0.05, "Correction/Update zum Paper registriert (Transparenz)")
 
     preprint = _is_preprint(paper)
+    repository = paper.venue.lower() in REPOSITORY_VENUES or \
+        bool(sig.get("repository"))
     if preprint:
         add(-0.05, "Preprint (kein Peer Review) — klar getrennt bewerten")
+    elif repository:
+        add(-0.02, f"Repository ({paper.venue or sig.get('repository')}) — Selbstarchivierung möglich, "
+                   "kein Journal-Venue")
     elif paper.venue:
         add(0.12, f"Venue angegeben: {paper.venue}")
     else:
@@ -127,10 +145,10 @@ def screen(paper: Paper) -> Paper:
             "zenodo" in abstract_l or sig.get("data_code_links"):
         add(0.08, "Präregistrierung/Daten/Code verlinkt")
 
-    hype = [w for w in _HYPE if w in title_l or w in abstract_l]
+    hype = sorted(set(_HYPE_RE.findall(title_l + " " + abstract_l)))
     if hype:
         add(-0.12, f"Übertriebene Claims im Text: {', '.join(hype[:3])}")
-    if paper.venue and not preprint and not (
+    if paper.venue and not preprint and not repository and not (
             set(paper.sources) & INDEXED_SOURCES) and \
             "crossref" not in paper.sources:
         add(-0.10, "Venue in keinem kuratierten Index gefunden "

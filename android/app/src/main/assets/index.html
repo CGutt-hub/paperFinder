@@ -49,7 +49,7 @@ function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 window.onState=function(s){
   polling=!!s.polling;
   const st=document.getElementById('status');
-  let txt=s.polling?'Live-Poll läuft … (OpenAlex, Crossref, Semantic Scholar, arXiv, PubMed, Europe PMC)':'Bereit.';
+  let txt=s.polling?'Live-Poll läuft … (12 Quellen: OpenAlex, Crossref, Semantic Scholar, arXiv, PubMed, Europe PMC, DOAJ, CORE, Zenodo, PsyArXiv, bioRxiv, medRxiv)':'Bereit.';
   if(s.last_poll_at)txt+='\nLetzter Poll: '+s.last_poll_at;
   if(s.sources_ok&&s.sources_ok.length)txt+='\nQuellen ok: '+s.sources_ok.join(', ');
   if(s.report)txt+='\n'+s.report;
@@ -57,7 +57,7 @@ window.onState=function(s){
   const errs=Object.entries(s.source_errors||{});
   if(errs.length){const d=document.createElement('div');d.className='err';d.textContent=errs.map(([k,v])=>'DEGRADED '+k+': '+v).join('\n');st.appendChild(d)}
   const c=s.counts||{};
-  document.getElementById('counts').textContent='Inbox: '+(c.pending||0)+' offen · '+(c.accepted||0)+' akzeptiert · '+(c.rejected||0)+' abgelehnt · '+(c.snoozed||0)+' snoozed';
+  document.getElementById('counts').textContent='Inbox: '+(c.pending||0)+' offen · '+(c.quarantine||0)+' Quarantäne (wahrscheinlich Slop, entscheidbar) · '+(c.accepted||0)+' akzeptiert · '+(c.rejected||0)+' abgelehnt · '+(c.snoozed||0)+' snoozed';
   if(s.bib!==undefined&&s.bib!==''){document.getElementById('bibbox').style.display='block';document.getElementById('bib').value=s.bib}
   const box=document.getElementById('papers');
   if(!s.papers||!s.papers.length){
@@ -68,7 +68,8 @@ window.onState=function(s){
       <div class="title">${esc(p.title)}</div>
       <div class="meta">${esc((p.authors||[]).join(', '))}${p.year?' · '+p.year:''}${p.venue?' · '+esc(p.venue):''}</div>
       <div class="meta">${esc(p.topic)} · Quellen: ${esc((p.sources||[]).join(', '))}${p.doi?' · DOI '+esc(p.doi):''}</div>
-      <div class="scores">Psi ${p.psi} · Relevanz ${p.relevance} · Corroboration ${p.corroboration}</div>
+      <div class="scores">Psi ${p.psi} · Relevanz ${p.relevance} · Corroboration ${p.corroboration}${p.quality_tier?' · Qualität: '+esc(p.quality_tier)+' ('+p.quality_score+')':''}${p.state==='quarantine'?' · QUARANTÄNE':''}</div>
+      ${(p.quality_reasons&&p.quality_reasons.length)?`<div class="meta">${p.quality_reasons.map(esc).join('<br>')}</div>`:''}
       ${p.abstract?`<div class="abstract">${esc(p.abstract)}</div>`:''}
       <div class="row">
         <button class="primary" onclick="decide('${esc(p.identity)}','accepted')">Akzeptieren</button>

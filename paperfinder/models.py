@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
@@ -14,8 +15,40 @@ def normalize_doi(doi: str | None) -> str:
     return d.strip(" .")
 
 
-def normalize_title(title: str) -> str:
-    return re.sub(r"[^a-z0-9 ]+", " ", title.lower()).split()
+def normalize_title(title: str) -> list[str]:
+    return re.sub(r"[^a-z0-9 ]+", " ", transliterate(title)).split()
+
+
+_TRANSLIT = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "æ": "ae",
+             "ø": "oe", "å": "aa", "ð": "d", "þ": "th", "ł": "l"}
+
+
+def transliterate(text: str) -> str:
+    """ASCII-fold for keys/tokens: Müller -> mueller, not mller."""
+    out = "".join(_TRANSLIT.get(c, c) for c in (text or "").lower())
+    return unicodedata.normalize("NFKD", out).encode(
+        "ascii", "ignore").decode("ascii")
+
+
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "phd", "md"}
+
+
+def author_surname(name: str) -> str:
+    """Surname from 'First Middle Last' AND 'Last, First Middle'.
+
+    Sources disagree on author order (Zenodo/DOAJ deliver comma form);
+    taking the last token of 'Barrett, Lisa Feldman' yields 'Feldman' —
+    a wrong BibTeX key and a broken dedupe guard. Particles (van der)
+    keep their last component, matching GitRef's lastname+year scheme.
+    """
+    name = re.sub(r"\s+", " ", (name or "")).strip().strip(",")
+    if not name:
+        return ""
+    head = name.split(",")[0] if "," in name else name
+    tokens = [t.strip(".") for t in head.split() if t.strip(".")]
+    while tokens and tokens[-1].lower() in _SUFFIXES:
+        tokens.pop()
+    return tokens[-1] if tokens else ""
 
 
 @dataclass
@@ -69,9 +102,19 @@ class Paper:
         for s in other.sources:
             if s not in self.sources:
                 self.sources.append(s)
-        for attr in ("doi", "arxiv_id", "pmid", "url", "pdf_url", "venue", "type"):
+        for attr in ("doi", "arxiv_id", "pmid", "url", "pdf_url"):
             if not getattr(self, attr) and getattr(other, attr):
                 setattr(self, attr, getattr(other, attr))
+        # Published venue/type beat preprint-server venue/type when an
+        # echo of the published version merges with the preprint record.
+        _preprint_venues = {"arxiv", "biorxiv", "medrxiv", "psyarxiv", "zenodo"}
+        if other.venue and (not self.venue or
+                            self.venue.lower() in _preprint_venues
+                            and other.venue.lower() not in _preprint_venues):
+            self.venue = other.venue
+        if other.type and (not self.type or "preprint" in self.type.lower()
+                           and "preprint" not in other.type.lower()):
+            self.type = other.type
         if self.year is None:
             self.year = other.year
         if len(other.abstract) > len(self.abstract):
@@ -82,8 +125,14 @@ class Paper:
             if k not in self.keywords:
                 self.keywords.append(k)
         self.cited_by_count = max(self.cited_by_count, other.cited_by_count)
+        # Signals merge by OR for booleans: a False from one index must
+        # never block a True from another (retracted=False from OpenAlex
+        # once hid retracted=True from Crossref after the echo merge).
         for k, v in (other.signals or {}).items():
-            self.signals.setdefault(k, v)
+            if isinstance(v, bool) or isinstance(self.signals.get(k), bool):
+                self.signals[k] = bool(self.signals.get(k)) or bool(v)
+            elif v and not self.signals.get(k):
+                self.signals[k] = v
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
