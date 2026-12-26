@@ -286,3 +286,12 @@ those dependencies.
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+
+## Development
+
+```bash
+python -m unittest discover tests   # fixtures live only in tests/
+```
+
+Design history: `docs/evolution-log.md` (three variants, rubric,
+crossover) with full variant documents in `docs/variants/`.
