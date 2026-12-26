@@ -105,14 +105,22 @@ def state(include_bib: bool = False) -> str:
                            "counts": {}, "report": "", "source_errors": {},
                            "sources_ok": [], "last_poll_at": "", "bib": ""})
     papers = []
-    for identity, p in _engine.store.inbox(state="pending", limit=100):
-        papers.append({
-            "identity": identity, "title": p.title, "authors": p.authors,
-            "year": p.year, "venue": p.venue, "doi": p.doi, "url": p.url,
-            "abstract": p.abstract[:1200], "topic": p.topic,
-            "sources": p.sources, "relevance": round(p.relevance, 3),
-            "corroboration": round(p.corroboration, 2), "psi": round(p.psi, 3),
-        })
+    # Quarantine is visible and decidable on the phone too — labelled,
+    # never silently hidden (same rule as desktop/Space).
+    for state_name in ("pending", "quarantine"):
+        for identity, p in _engine.store.inbox(state=state_name, limit=100):
+            papers.append({
+                "identity": identity, "state": state_name,
+                "title": p.title, "authors": p.authors,
+                "year": p.year, "venue": p.venue, "doi": p.doi, "url": p.url,
+                "abstract": p.abstract[:1200], "topic": p.topic,
+                "sources": p.sources, "relevance": round(p.relevance, 3),
+                "corroboration": round(p.corroboration, 2),
+                "psi": round(p.psi, 3),
+                "quality_tier": p.quality_tier,
+                "quality_score": round(p.quality_score, 2),
+                "quality_reasons": p.quality_reasons[:4],
+            })
     bib = ""
     if include_bib:
         path = bib_path(_engine.config.projects[0].library)

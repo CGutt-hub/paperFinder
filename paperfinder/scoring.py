@@ -18,7 +18,7 @@ import math
 import re
 from collections import Counter
 
-from .models import Paper
+from .models import Paper, transliterate
 
 STOPWORDS = set("""a an the of and or in on for to with by from at as is are was were
 be been being this that these those it its we our their they them he she his her
@@ -30,9 +30,25 @@ from .screening import SOURCE_PROFILES, screen
 SOURCE_INDEPENDENCE = {name: w for name, (_, w) in SOURCE_PROFILES.items()}
 
 
+def _stem(token: str) -> str:
+    """Light, symmetric normalization only (no Porter collisions):
+    emotions->emotion, interfaces->interface, studies->study."""
+    if len(token) > 4 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 4 and token.endswith("es") and not token.endswith("ses"):
+        return token[:-2] if token.endswith(("ches", "shes", "xes")) \
+            else token[:-1]
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
 def tokenize(text: str) -> list[str]:
-    return [t for t in re.findall(r"[a-z][a-z0-9\-]{2,}", text.lower())
-            if t not in STOPWORDS]
+    # Hyphens split (brain-computer == brain computer), unicode folds
+    # (Emotionen/Ärger stay tokens), light stemming is symmetric for
+    # query and fields so it can only repair plural mismatches.
+    raw = re.findall(r"[a-z][a-z0-9]{2,}", transliterate(text or ""))
+    return [_stem(t) for t in raw if t not in STOPWORDS]
 
 
 def relevance(paper: Paper, query: str, topic_weight: float = 1.0) -> float:
@@ -56,9 +72,32 @@ def relevance(paper: Paper, query: str, topic_weight: float = 1.0) -> float:
     return round(min(1.0, raw * topic_weight * 1.25), 4)
 
 
+# Known ingestion echoes: when the left source is present, the right
+# one's record is largely the same record, so it counts at the reduced
+# weight instead of its full independence weight. Europe PMC ingests
+# PubMed and the bio/medRxiv feeds; Semantic Scholar/OpenAlex ingest
+# arXiv. Discounting echoes is the distillwire rule, made pairwise.
+_ECHO_DISCOUNTS = {
+    ("pubmed", "europepmc"): 0.3,
+    ("biorxiv", "europepmc"): 0.3,
+    ("medrxiv", "europepmc"): 0.3,
+    ("arxiv", "semanticscholar"): 0.25,
+    ("arxiv", "openalex"): 0.25,
+}
+
+
 def corroboration(paper: Paper) -> float:
-    """Weighted count of independent registries confirming this record."""
-    return round(sum(SOURCE_INDEPENDENCE.get(s, 0.5) for s in set(paper.sources)), 2)
+    """Weighted count of independent registries confirming this record,
+    with pairwise echo discounts for known ingestion overlap."""
+    sources = set(paper.sources)
+    total = 0.0
+    for src in sources:
+        weight = SOURCE_INDEPENDENCE.get(src, 0.5)
+        for (origin, echo), reduced in _ECHO_DISCOUNTS.items():
+            if echo == src and origin in sources:
+                weight = min(weight, reduced)
+        total += weight
+    return round(total, 2)
 
 
 def psi(relevance_score: float, corroboration_score: float,

@@ -41,7 +41,7 @@ class OpenAlex:
             "search": query, "per-page": min(limit, 50),
             "filter": f"from_publication_date:{since.isoformat()}",
             "select": "id,doi,title,authorships,publication_year,primary_location,"
-                      "abstract_inverted_index,cited_by_count,type,keywords,open_access,is_retracted,authorships",
+                      "abstract_inverted_index,cited_by_count,type,keywords,open_access,is_retracted,best_oa_location",
         }
         if self.http.contact_email:
             params["mailto"] = self.http.contact_email
@@ -63,11 +63,14 @@ class OpenAlex:
                          if a.get("author", {}).get("display_name")],
                 year=w.get("publication_year"), doi=w.get("doi") or "",
                 url=w.get("doi") or w.get("id") or "",
+                pdf_url=(w.get("best_oa_location") or {}).get("pdf_url") or "",
                 venue=loc.get("display_name") or "",
                 abstract=abstract, type=w.get("type") or "",
                 keywords=[k.get("display_name", "") for k in w.get("keywords", [])],
                 cited_by_count=w.get("cited_by_count") or 0,
                 signals={"retracted": bool(w.get("is_retracted")),
+                         "has_fulltext": bool((w.get("best_oa_location") or {})
+                                              .get("pdf_url")),
                          "oa_status": (w.get("open_access") or {}).get("oa_status", ""),
                          "institutions": any(a.get("institutions")
                                              for a in w.get("authorships", []))},
@@ -85,7 +88,7 @@ class Crossref:
         params = {
             "query.bibliographic": query, "rows": min(limit, 50),
             "filter": f"from-pub-date:{since.isoformat()},type:journal-article",
-            "select": "DOI,title,author,published,container-title,abstract,type,URL,is-referenced-by-count,update-to,relation,license",
+            "select": "DOI,title,author,published,container-title,abstract,type,URL,is-referenced-by-count,update-to,updated-by,relation,license",
             "sort": "relevance",
         }
         if self.http.contact_email:
@@ -106,10 +109,14 @@ class Crossref:
                 type=it.get("type") or "",
                 cited_by_count=it.get("is-referenced-by-count") or 0,
                 signals={"crossref_registered": True,
+                         # updated-by: this paper WAS retracted/corrected.
+                         # update-to: this record IS the notice.
                          "retracted": any("retract" in (u.get("type") or "")
-                                          for u in it.get("update-to") or []),
+                                          for u in (it.get("updated-by") or [])
+                                          + (it.get("update-to") or [])),
                          "correction": any("correct" in (u.get("type") or "")
-                                           for u in it.get("update-to") or [])},
+                                           for u in (it.get("updated-by") or [])
+                                           + (it.get("update-to") or []))},
                 sources=[self.name]))
         return [p for p in papers if p.title]
 
@@ -123,7 +130,7 @@ class SemanticScholar:
     def search(self, query: str, since: date, limit: int) -> list[Paper]:
         params = {
             "query": query, "limit": min(limit, 50),
-            "fields": "title,authors,year,externalIds,abstract,venue,citationCount,publicationTypes,url,openAccessPdf",
+            "fields": "title,authors,year,externalIds,abstract,venue,citationCount,publicationTypes,url,openAccessPdf,tldr,isOpenAccess,fieldsOfStudy",
             "publicationDateOrYear": f"{since.isoformat()}:",
         }
         url = "https://api.semanticscholar.org/graph/v1/paper/search?" + urllib.parse.urlencode(params)
@@ -143,9 +150,16 @@ class SemanticScholar:
                 arxiv_id=ext.get("ArXiv") or "", pmid=str(ext.get("PubMed") or ""),
                 url=it.get("url") or "",
                 pdf_url=(it.get("openAccessPdf") or {}).get("url") or "",
-                venue=it.get("venue") or "", abstract=it.get("abstract") or "",
+                venue=it.get("venue") or "",
+                # TLDR only fills a missing abstract, never replaces it.
+                abstract=it.get("abstract") or
+                         (it.get("tldr") or {}).get("text") or "",
                 type=", ".join(it.get("publicationTypes") or []),
+                keywords=it.get("fieldsOfStudy") or [],
                 cited_by_count=it.get("citationCount") or 0,
+                signals={"oa_status": "open" if it.get("isOpenAccess") else "",
+                         "has_fulltext": bool((it.get("openAccessPdf") or {})
+                                              .get("url"))},
                 sources=[self.name]))
         return [p for p in papers if p.title]
 
@@ -227,32 +241,54 @@ class PubMed:
             raise SourceError(self.name, f"invalid XML: {e}") from e
         papers = []
         for art in root.iter("PubmedArticle"):
-            def text(path: str) -> str:
-                el = art.find(path)
-                return re.sub(r"\s+", " ", "".join(el.itertext())).strip() if el is not None else ""
+            # Scope every lookup: a PubmedArticle also contains the
+            # reference list, whose ArticleId DOIs belong to CITED
+            # papers. Unscoped iter() once returned a cited reference's
+            # DOI as this paper's identity.
+            citation = art.find("MedlineCitation")
+            article = citation.find("Article") if citation is not None else None
+            if article is None:
+                continue
+
+            def text(el, path: str) -> str:
+                found = el.find(path) if el is not None else None
+                return re.sub(r"\s+", " ", "".join(found.itertext())).strip() \
+                    if found is not None else ""
+
             doi = ""
-            for aid in art.iter("ArticleId"):
-                if aid.get("IdType") == "doi":
-                    doi = aid.text or ""
+            id_list = art.find("PubmedData/ArticleIdList")
+            if id_list is not None:
+                for aid in id_list.findall("ArticleId"):
+                    if aid.get("IdType") == "doi":
+                        doi = aid.text or ""
             authors = []
-            for a in art.iter("Author"):
-                name = " ".join(x for x in [a.findtext("ForeName", ""), a.findtext("LastName", "")] if x)
+            for a in article.findall("AuthorList/Author"):
+                name = " ".join(x for x in [a.findtext("ForeName", ""),
+                                            a.findtext("LastName", "")] if x) \
+                    or a.findtext("CollectiveName", "")
                 if name:
                     authors.append(name)
-            abstract = " ".join(re.sub(r"\s+", " ", "".join(el.itertext())).strip()
-                                for el in art.iter("AbstractText"))
-            pmid = text(".//PMID")
+            abstract = " ".join(
+                re.sub(r"\s+", " ", "".join(el.itertext())).strip()
+                for el in article.findall("Abstract/AbstractText"))
+            pmid = text(citation, "PMID")
+            year = _year(text(article, "Journal/JournalIssue/PubDate/Year")
+                         or text(article, "ArticleDate/Year"))
+            if year is None:  # MedlineDate like "2024 Jan-Feb"
+                m = re.search(r"(\d{4})", text(
+                    article, "Journal/JournalIssue/PubDate/MedlineDate"))
+                year = int(m.group(1)) if m else None
             papers.append(Paper(
-                title=text(".//ArticleTitle"), authors=authors,
-                year=_year(text(".//PubDate/Year") or text(".//ArticleDate/Year")),
-                doi=doi, pmid=pmid,
+                title=text(article, "ArticleTitle"), authors=authors,
+                year=year, doi=doi, pmid=pmid,
                 url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid else "",
-                venue=text(".//Journal/Title"), abstract=abstract, type="article",
+                venue=text(article, "Journal/Title"), abstract=abstract,
+                type="article",
                 keywords=[re.sub(r"\s+", " ", "".join(el.itertext())).strip()
-                          for el in art.iter("DescriptorName")],
+                          for el in citation.findall(
+                              "MeshHeadingList/MeshHeading/DescriptorName")],
                 sources=[self.name]))
         return [p for p in papers if p.title]
-
 
 class EuropePMC:
     name = "europepmc"
@@ -304,7 +340,11 @@ class DOAJ:
         for it in data.get("results", []):
             b = it.get("bibjson") or {}
             year = _year(b.get("year"))
-            if year and year < since.year:
+            try:
+                month = int(b.get("month") or 1)
+            except (TypeError, ValueError):
+                month = 1
+            if year and (year, month) < (since.year, since.month):
                 continue
             doi = next((i.get("id", "") for i in b.get("identifier", [])
                         if i.get("type") == "doi"), "")
@@ -337,6 +377,9 @@ class CORE:
         data = self.http.get_json(self.name, url)
         papers = []
         for it in data.get("results", []):
+            published = str(it.get("publishedDate") or "")[:10]
+            if len(published) == 10 and published < since.isoformat():
+                continue
             papers.append(Paper(
                 title=it.get("title") or "",
                 authors=[a.get("name", "") for a in it.get("authors", []) if a.get("name")],
@@ -370,6 +413,9 @@ class Zenodo:
         for hit in (data.get("hits") or {}).get("hits", []):
             m = hit.get("metadata") or {}
             year = _year(m.get("publication_date"))
+            pub_date = str(m.get("publication_date") or "")[:10]
+            if len(pub_date) == 10 and pub_date < since.isoformat():
+                continue
             if year and year < since.year:
                 continue
             papers.append(Paper(
@@ -377,11 +423,12 @@ class Zenodo:
                 authors=[c.get("name", "") for c in m.get("creators", []) if c.get("name")],
                 year=year, doi=hit.get("doi") or "",
                 url=f"https://zenodo.org/records/{hit.get('id', '')}",
-                venue=(m.get("journal") or {}).get("title", "") or "Zenodo",
+                venue=(m.get("journal") or {}).get("title", ""),
                 abstract=_strip_jats(m.get("description") or ""),
                 type=(m.get("resource_type") or {}).get("subtype", "publication"),
                 keywords=m.get("keywords") or [],
                 signals={"oa_status": m.get("access_right", ""),
+                         "repository": "Zenodo",
                          "institutions": any(c.get("affiliation")
                                              for c in m.get("creators", []))},
                 sources=[self.name]))
@@ -398,7 +445,7 @@ class PsyArXiv:
     def search(self, query: str, since: date, limit: int) -> list[Paper]:
         terms = [t for t in query.split() if len(t) > 3][:3]
         params = {"filter[provider]": "psyarxiv", "page[size]": min(limit, 50),
-                  "sort": "-date_created"}
+                  "sort": "-date_created", "embed": "contributors"}
         if terms:
             params["filter[title][icontains]"] = terms[0]
         url = "https://api.osf.io/v2/preprints/?" + urllib.parse.urlencode(params)
@@ -409,8 +456,18 @@ class PsyArXiv:
             created = a.get("date_created") or ""
             if created[:10] < since.isoformat():
                 continue
+            authors = []
+            embeds = ((it.get("embeds") or {}).get("contributors") or {})
+            for contrib in embeds.get("data") or []:
+                user = ((contrib.get("embeds") or {}).get("users") or {})
+                attrs = (user.get("data") or {}).get("attributes") or {}
+                name = attrs.get("full_name") or \
+                    (contrib.get("attributes") or {}).get(
+                        "unregistered_contributor") or ""
+                if name:
+                    authors.append(name)
             papers.append(Paper(
-                title=a.get("title") or "", authors=[],
+                title=a.get("title") or "", authors=authors,
                 year=_year(created), doi=a.get("doi") or "",
                 url=f"https://osf.io/preprints/psyarxiv/{it.get('id', '')}",
                 venue="PsyArXiv", abstract=a.get("description") or "",

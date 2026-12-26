@@ -512,3 +512,139 @@ class TestScreening(unittest.TestCase):
         bib = to_bibtex(p, "barrett2024", ["paperfinder"])
         self.assertIn("quality:", bib)
         self.assertIn(p.quality_tier, bib)
+
+
+class TestOptimization20261226(unittest.TestCase):
+    """Regression tests for the 2026-12-26 curriculum/evolution round.
+    Fixtures live only here; the product path has no fake data."""
+
+    ABS = "participants sample method results " * 40
+
+    def _trusted(self, **kw):
+        base = dict(title="Embodied emotion and interoception",
+                    authors=["Lisa Feldman Barrett", "W. Kyle Simmons"],
+                    year=2024, venue="Emotion Review", doi="10.1000/abc",
+                    abstract=self.ABS, sources=["crossref", "pubmed"])
+        return Paper(**{**base, **kw})
+
+    def test_retraction_is_notice_not_topic(self):
+        from paperfinder.screening import screen
+        for title in ("Socially withdrawn children and emotion regulation",
+                      "Why scientific papers get retracted: a meta study"):
+            self.assertGreater(screen(self._trusted(title=title)).quality_score, 0)
+        for title in ("Retraction: Embodied emotion and interoception",
+                      "[Retracted] Embodied emotion and interoception",
+                      "Withdrawn: Embodied emotion and interoception"):
+            self.assertEqual(screen(self._trusted(title=title)).quality_score, 0.0)
+
+    def test_hype_word_boundaries(self):
+        from paperfinder.screening import screen
+        p = screen(self._trusted(title="Insulin secretion and interoception"))
+        self.assertFalse(any("Übertriebene" in r for r in p.quality_reasons))
+        p = screen(self._trusted(title="The secret miracle cure for emotion"))
+        self.assertTrue(any("Übertriebene" in r for r in p.quality_reasons))
+
+    def test_retraction_signal_survives_merge(self):
+        from paperfinder.screening import screen
+        a = self._trusted(sources=["openalex"], signals={"retracted": False})
+        b = self._trusted(sources=["crossref"], signals={"retracted": True})
+        a.merge(b)
+        self.assertEqual(screen(a).quality_score, 0.0)
+
+    def test_dedupe_never_merges_conflicting_dois(self):
+        x = self._trusted(doi="10.1000/one", sources=["crossref"])
+        y = self._trusted(doi="10.1000/two", sources=["openalex"])
+        self.assertEqual(len(dedupe([x, y])), 2)
+
+    def test_key_comma_and_umlaut_authors(self):
+        self.assertEqual(make_key(self._trusted(
+            authors=["Barrett, Lisa Feldman"]), set()), "barrett2024")
+        self.assertEqual(make_key(self._trusted(
+            authors=["Jürgen Müller"]), set()), "mueller2024")
+        taken = {"barrett2024"} | {f"barrett2024{chr(c)}"
+                                   for c in range(ord("a"), ord("z") + 1)}
+        self.assertEqual(make_key(self._trusted(), taken), "barrett2024aa")
+
+    def test_preprint_bibtex_is_misc_howpublished(self):
+        from paperfinder.gitref import to_bibtex
+        bib = to_bibtex(self._trusted(
+            venue="bioRxiv", doi="10.1101/2024.01.01.1", type="preprint",
+            sources=["biorxiv"]), "barrett2024", [])
+        self.assertTrue(bib.startswith("@misc{"))
+        self.assertIn("howpublished = {bioRxiv}", bib)
+        self.assertNotIn("journal = {bioRxiv}", bib)
+
+    def test_relevance_hyphen_and_plural(self):
+        score = relevance(self._trusted(
+            title="Brain computer interfaces for emotions",
+            abstract="brain computer interface emotion"),
+            "brain-computer interface human-machine interaction")
+        self.assertGreater(score, 0.3)
+
+    def test_corroboration_echo_discount(self):
+        self.assertLessEqual(
+            corroboration(self._trusted(sources=["pubmed", "europepmc"])), 1.4)
+        self.assertEqual(
+            corroboration(self._trusted(sources=["pubmed", "crossref"])), 2.0)
+
+    def test_pubmed_doi_is_not_cited_reference_doi(self):
+        from paperfinder.http_client import HttpClient
+        xml = b"""<PubmedArticleSet><PubmedArticle><MedlineCitation>
+        <PMID>123</PMID><Article><ArticleTitle>Embodied emotion study
+        </ArticleTitle><AuthorList><Author><ForeName>Lisa</ForeName>
+        <LastName>Barrett</LastName></Author></AuthorList>
+        <Journal><Title>Emotion</Title><JournalIssue><PubDate>
+        <MedlineDate>2024 Jan-Feb</MedlineDate></PubDate></JournalIssue>
+        </Journal><Abstract><AbstractText>Text.</AbstractText></Abstract>
+        </Article></MedlineCitation><PubmedData><ArticleIdList>
+        <ArticleId IdType="doi">10.1000/real</ArticleId></ArticleIdList>
+        <ReferenceList><Reference><ArticleIdList>
+        <ArticleId IdType="doi">10.9999/cited-ref</ArticleId>
+        </ArticleIdList></Reference></ReferenceList></PubmedData>
+        </PubmedArticle></PubmedArticleSet>"""
+        p = PubMed(HttpClient()).parse(xml)[0]
+        self.assertEqual(p.doi, "10.1000/real")
+        self.assertEqual(p.year, 2024)
+
+    def test_store_same_paper_two_projects(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / "db.sqlite")
+            for proj in ("projA", "projB"):
+                store.upsert(Paper(title="Same", doi="10.1/a", project=proj,
+                                   topic="t", relevance=0.9,
+                                   sources=["crossref"]))
+            self.assertEqual(len(store.inbox("projA")), 1)
+            self.assertEqual(len(store.inbox("projB")), 1)
+            store.set_state("doi:10.1/a", "rejected", project="projA")
+            self.assertEqual(len(store.inbox("projA")), 0)
+            self.assertEqual(len(store.inbox("projB")), 1)
+
+    def test_store_migrates_old_identity_pk(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "db.sqlite"
+            conn = sqlite3.connect(db)
+            conn.executescript("""
+                CREATE TABLE papers (identity TEXT PRIMARY KEY,
+                    project TEXT NOT NULL, topic TEXT NOT NULL,
+                    data TEXT NOT NULL, relevance REAL NOT NULL,
+                    corroboration REAL NOT NULL, psi REAL NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'pending',
+                    first_seen TEXT NOT NULL, decided_at TEXT,
+                    snooze_until TEXT);""")
+            import json
+            p = Paper(title="Old", doi="10.1/old", project="projA", topic="t")
+            conn.execute("INSERT INTO papers VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                         (p.identity, "projA", "t", json.dumps(p.to_dict()),
+                          0.5, 1.0, 0.4, "pending", "2026-12-20", None, None))
+            conn.commit(); conn.close()
+            store = Store(db)
+            self.assertEqual(len(store.inbox("projA")), 1)
+            store.upsert(Paper(title="Old", doi="10.1/old", project="projB",
+                               topic="t", relevance=0.5, sources=["pubmed"]))
+            self.assertEqual(len(store.inbox("projB")), 1)
+
+    def test_version_consistent(self):
+        import paperfinder
+        from paperfinder.http_client import VERSION
+        self.assertEqual(paperfinder.__version__, VERSION)

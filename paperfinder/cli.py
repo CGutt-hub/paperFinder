@@ -122,7 +122,8 @@ def cmd_decide(cfg: Config, args, state: str) -> int:
         if skipped:
             print(f"Skipped as duplicates: {skipped}")
         return 0
-    missing = [i for i in args.ids if not store.set_state(i, state)]
+    missing = [i for i in args.ids
+               if not store.set_state(i, state, project=project.name)]
     print(f"{state}: {len(args.ids) - len(missing)} paper(s)")
     if missing:
         print(f"unknown ids: {missing}", file=sys.stderr)
@@ -245,12 +246,13 @@ def cmd_search(cfg: Config, args) -> int:
             collected.extend(hits)
         except SourceError as e:
             print(f"{name}: ERROR {e.message}", file=sys.stderr)
-    for paper in dedupe(collected):
+    deduped = dedupe(collected)  # echoes merged before ranking/showing
+    for paper in deduped:
         score_paper(paper, args.query)
-    for paper in sorted(collected, key=lambda p: -p.psi)[:args.limit]:
+    for paper in sorted(deduped, key=lambda p: -p.psi)[:args.limit]:
         print(_card(paper.identity, paper))
         print()
-    if not collected:
+    if not deduped:
         print("No hits from any source (or all sources failed — see above).")
         return 1
     return 0

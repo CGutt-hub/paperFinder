@@ -14,7 +14,7 @@ from difflib import SequenceMatcher
 from .config import Config, Project
 from .gitref import append_papers, find_duplicate, load_library
 from .http_client import HttpClient, SourceError
-from .models import Paper, normalize_title
+from .models import Paper, author_surname, normalize_title
 from .scoring import score_paper
 from .sources import make_adapters
 from .store import Store
@@ -35,6 +35,7 @@ class PollReport:
     auto_accepted: list[str] = field(default_factory=list)
     source_errors: dict[str, str] = field(default_factory=dict)
     sources_ok: list[str] = field(default_factory=list)
+    truncated: list[str] = field(default_factory=list)  # source:topic at limit
 
     @property
     def total_failure(self) -> bool:
@@ -50,6 +51,10 @@ class PollReport:
                 f"{k}={v}" for k, v in sorted(self.tiers.items())))
         if self.auto_accepted:
             lines.append(f"  auto-accepted into GitRef: {', '.join(self.auto_accepted)}")
+        for item in self.truncated:
+            lines.append(f"  TRUNCATED {item}: hit the per-query limit — "
+                         "more papers may exist in the window than were "
+                         "fetched (raise limit_per_query to see them)")
         for src, err in self.source_errors.items():
             lines.append(f"  DEGRADED {src}: {err} (watermark unchanged)")
         if self.total_failure:
@@ -66,15 +71,29 @@ def dedupe(papers: list[Paper]) -> list[Paper]:
         if existing is None:
             # fuzzy title check against kept papers
             title_norm = " ".join(normalize_title(paper.title))
-            surname = paper.authors[0].split()[-1].lower() if paper.authors else ""
+            surname = author_surname(paper.authors[0]).lower() \
+                if paper.authors else ""
             for kept in ordered:
+                # Conflicting strong identifiers never fuzzy-merge:
+                # two DOIs are two records (comment/correction/version),
+                # however similar their titles. Merging would silently
+                # drop one identity.
+                if paper.doi and kept.doi and paper.doi != kept.doi:
+                    continue
+                if paper.arxiv_id and kept.arxiv_id and \
+                        paper.arxiv_id != kept.arxiv_id:
+                    continue
                 kept_norm = " ".join(normalize_title(kept.title))
                 ratio = SequenceMatcher(None, title_norm, kept_norm).ratio()
-                same_author = surname and kept.authors and \
-                    kept.authors[0].split()[-1].lower() == surname
+                same_author = bool(surname) and bool(kept.authors) and \
+                    author_surname(kept.authors[0]).lower() == surname
                 year_close = (paper.year is None or kept.year is None
                               or abs(paper.year - kept.year) <= 1)
-                if ratio >= 0.92 and year_close or (ratio >= 0.85 and same_author and year_close):
+                # Generic short titles ("Editorial", "Introduction")
+                # need the author guard even at near-identity.
+                generic = len(title_norm.split()) < 4
+                if year_close and ((ratio >= 0.92 and not generic)
+                                   or (ratio >= 0.85 and same_author)):
                     existing = kept
                     break
         if existing is None:
@@ -123,6 +142,12 @@ class Engine:
                     self.store.log_run(project.name, source_name, topic.name,
                                        "error", 0, e.message)
                     continue
+                if len(hits) >= self.config.limit_per_query:
+                    # Honest truncation: the window may hold more than
+                    # the limit returned. Say so instead of implying
+                    # completeness (watermark still advances; the
+                    # 7-day overlap re-scan is the safety net).
+                    report.truncated.append(f"{source_name}:{topic.name}")
                 if source_name not in report.sources_ok:
                     report.sources_ok.append(source_name)
                 self.store.log_run(project.name, source_name, topic.name, "ok", len(hits))
@@ -147,18 +172,29 @@ class Engine:
             if find_duplicate(library_entries, paper):
                 report.duplicates_in_library += 1
                 self.store.upsert(paper)
-                self.store.set_state(paper.identity, "duplicate")
+                self.store.set_state(paper.identity, "duplicate",
+                                     project=project.name)
                 continue
             report.tiers[paper.quality_tier] = \
                 report.tiers.get(paper.quality_tier, 0) + 1
             result = self.store.upsert(paper)
+            # Quarantine follows the current screening in both
+            # directions: a pending paper that now screens as slop
+            # (e.g. a retraction signal arrived via a later echo) moves
+            # to quarantine; a quarantined paper that now screens clean
+            # returns to pending. Decided states never move.
+            stored = self.store.get(paper.identity, project.name)
+            tier = stored.quality_tier if stored else paper.quality_tier
+            if result in ("new", "merged") and tier == "wahrscheinlich Slop":
+                self.store.set_state(paper.identity, "quarantine",
+                                     project=project.name)
+                report.quarantined += 1
+                continue
+            if result == "quarantine" and tier != "wahrscheinlich Slop":
+                self.store.set_state(paper.identity, "pending",
+                                     project=project.name)
+                result = "new"  # counted once, in the branch below
             if result == "new":
-                if paper.quality_tier == "wahrscheinlich Slop":
-                    # Quarantine: labelled and visible, never auto-accepted,
-                    # never silently deleted — Cagatay decides.
-                    self.store.set_state(paper.identity, "quarantine")
-                    report.quarantined += 1
-                    continue
                 report.new += 1
                 if project.auto_accept \
                         and paper.quality_tier == "vertrauenswürdig" \
@@ -166,7 +202,8 @@ class Engine:
                         and paper.corroboration >= project.auto_accept_corroboration:
                     added, _ = append_papers(project.library, [paper], project.tags)
                     if added:
-                        self.store.set_state(paper.identity, "accepted")
+                        self.store.set_state(paper.identity, "accepted",
+                                             project=project.name)
                         report.auto_accepted.extend(added)
             elif result == "merged":
                 report.merged += 1
@@ -177,11 +214,12 @@ class Engine:
 
     def accept(self, project: Project, identities: list[str]) -> tuple[list[str], list[str]]:
         """Write accepted papers into the project's GitRef library."""
-        papers = [p for i in identities if (p := self.store.get(i)) is not None]
+        papers = [p for i in identities
+                  if (p := self.store.get(i, project.name)) is not None]
         added, skipped = append_papers(project.library, papers, project.tags)
         for paper in papers:
             state = "duplicate" if paper.title in skipped else "accepted"
-            self.store.set_state(paper.identity, state)
+            self.store.set_state(paper.identity, state, project=project.name)
         return added, skipped
 
 
