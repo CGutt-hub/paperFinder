@@ -285,18 +285,4 @@ those dependencies.
 
 ## License
 
-No license file yet — that is a deliberate open decision, not an
-oversight to silently fix: without a license, default copyright
-applies (all rights reserved). Choosing e.g. MIT/Apache-2.0 (permissive,
-reuse-friendly) vs. GPL-3.0 (copyleft) is the maintainer's call; this
-README only names the gap so nobody assumes reuse rights that were
-never granted.
-
-## Development
-
-```bash
-python -m unittest discover tests   # fixtures live only in tests/
-```
-
-Design history: `docs/evolution-log.md` (three variants, rubric,
-crossover) with full variant documents in `docs/variants/`.
+MIT License — see [LICENSE](LICENSE).
