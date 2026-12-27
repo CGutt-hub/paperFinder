@@ -1,5 +1,7 @@
 # paperFinder
 
+<img src="assets/icon.svg" alt="icon" width="96" height="96">
+
 Version 1.1.0 (2026-12-26 optimization round: screening false-positive fixes, echo-safe signal merge, PubMed identity fix, per-project inbox, APK quality/quarantine parity — see `docs/evolution-log.md`).
 
 Continuously finds topic-relevant papers across public academic APIs and
@@ -282,6 +284,30 @@ review inbox exists precisely for that judgment.
 They still work with their `requirements.txt`; the `paperfinder/`
 package is the continuous, GitRef-feeding engine and needs none of
 those dependencies.
+
+## Design
+
+Matte-black gothic theme (Dark Souls-inspired, modernised yellow-grey):
+pointed-arch motif, serif display headings (Georgia, with serif fallback),
+small corner radii (2-6 px). Shared design tokens:
+
+| Token | Value | Role |
+| --- | --- | --- |
+| `--bg` | `#0a0a0c` | page / app background |
+| `--surface` | `#16161a` | panels, cards, inputs inset on surface |
+| `--border` | `#2b2b31` | borders, raised / hover surfaces |
+| `--text` | `#e9e3d3` | primary text |
+| `--muted` | `#a39c8c` | secondary text |
+| `--gold` | `#c9a227` | primary accent |
+| `--copper` | `#b87333` | secondary accent / hover |
+| `--silver` | `#c7c9d1` | tertiary accent / highlighted values |
+
+Functional status colours (verdict red/yellow/green, trust badges) are
+kept distinct from the decorative palette so their meaning stays intact.
+The icon source is `assets/icon.svg` (matte black / gold, pointed arch);
+binary icons (PNG/ICO, APK launcher mipmaps) are regenerated from it at
+build time and are not committed via snapshot push, so a desktop/APK
+icon rebuild is still required to ship the new icon in binaries.
 
 ## License
 

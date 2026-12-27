@@ -5,7 +5,9 @@ project's GitRef resources stock (existing entries + files, searchable).
 Accepting a paper makes it appear in the library tab immediately;
 inbox papers already in the library are labelled, not hidden.
 
-Local inbox UI in Cagatay's yellow-grey (#0f0f0f / #c9a227).
+Local inbox UI in matte-black gothic tokens (bg #0a0a0c, surface #16161a,
+border #2b2b31, text #e9e3d3, muted #a39c8c, gold #c9a227, copper #b87333,
+silver #c7c9d1; Georgia serif display, radius 2-6px, pointed-arch motif).
 
 Autostart by design: opening the program starts a live poll immediately
 and opens this UI in the browser — no button press needed to get going.
@@ -102,45 +104,45 @@ class PollRunner:
 
 CSS = """
 *{box-sizing:border-box}
-body{background:#0f0f0f;color:#d8d8d8;font-family:system-ui,sans-serif;margin:0}
-header{padding:.8rem 1rem;border-bottom:1px solid #333;display:flex;
+body{background:#0a0a0c;color:#e9e3d3;font-family:system-ui,sans-serif;margin:0}
+header{padding:.8rem 1rem;border-bottom:2px solid #c9a227;box-shadow:0 1px 0 #b87333;display:flex;
 gap:1rem;align-items:center;flex-wrap:wrap}
-h1{color:#c9a227;font-size:1.2rem;margin:0}
-.meta{color:#999;font-size:.88em}
+h1{color:#c9a227;font-size:1.35rem;margin:0;font-family:Georgia,'Times New Roman',serif;letter-spacing:.02em}
+.meta{color:#a39c8c;font-size:.88em}
 .layout{display:grid;grid-template-columns:15rem 1fr 24rem;gap:0;
 height:calc(100vh - 8.5rem)}
-.col{overflow-y:auto;padding:.8rem;border-right:1px solid #2a2a2a}
+.col{overflow-y:auto;padding:.8rem;border-right:1px solid #2b2b31}
 .col:last-child{border-right:none}
-.col h2{font-size:.95rem;color:#c9a227;margin:.6rem 0 .4rem}
-.nav a{display:block;padding:.45rem .6rem;border-radius:4px;color:#d8d8d8;
+.col h2{font-size:1rem;font-family:Georgia,'Times New Roman',serif;color:#c9a227;margin:.6rem 0 .4rem}
+.nav a{display:block;padding:.45rem .6rem;border-radius:4px;color:#e9e3d3;
 text-decoration:none}
-.nav a:hover{background:#1a1a1a}
-.nav a.active{background:#2a2a2a;color:#c9a227}
-.item{padding:.6rem;border-bottom:1px solid #262626;cursor:pointer}
-.item:hover{background:#161616}
-.item.active{background:#1e1c12;border-left:3px solid #c9a227}
-.badge{color:#0f0f0f;background:#c9a227;border-radius:3px;
+.nav a:hover{background:#16161a}
+.nav a.active{background:#2b2b31;color:#c9a227}
+.item{padding:.6rem;border-bottom:1px solid #2b2b31;cursor:pointer}
+.item:hover{background:#16161a}
+.item.active{background:#2b2b31;border-left:3px solid #c9a227}
+.badge{color:#0a0a0c;background:#c9a227;border-radius:3px;
 padding:.05rem .4rem;font-size:.75em}
-.badge.grey{background:#555;color:#eee}
-.badge.new{background:#7a9a2e;color:#0f0f0f}
-.badge.trusted{background:#7a9a2e;color:#0f0f0f}
-.badge.check{background:#c9a227;color:#0f0f0f}
+.badge.grey{background:#a39c8c;color:#0a0a0c}
+.badge.new{background:#7a9a2e;color:#0a0a0c}
+.badge.trusted{background:#7a9a2e;color:#0a0a0c}
+.badge.check{background:#c9a227;color:#0a0a0c}
 .badge.slop{background:#a33;color:#fff}
-button{background:#2a2a2a;color:#d8d8d8;border:1px solid #555;border-radius:4px;
+button{background:#2b2b31;color:#e9e3d3;border:1px solid #b87333;border-radius:4px;
 padding:.5rem 1rem;cursor:pointer;min-height:2.6rem}
 button:hover{border-color:#c9a227;color:#c9a227}
 a{color:#c9a227}
-#status{background:#1a1a1a;border-bottom:1px solid #333;
+#status{background:#16161a;border-bottom:1px solid #2b2b31;
 padding:.5rem 1rem;white-space:pre-wrap;font-size:.9em}
-input,select,textarea{background:#1a1a1a;color:#d8d8d8;border:1px solid #555;
+input,select,textarea{background:#16161a;color:#e9e3d3;border:1px solid #b87333;
 border-radius:4px;padding:.45rem;width:100%}
-label{display:block;margin:.6rem 0 .2rem;color:#bbb;font-size:.88em}
-iframe.pdf{width:100%;height:55vh;border:1px solid #333;background:#222}
+label{display:block;margin:.6rem 0 .2rem;color:#a39c8c;font-size:.88em}
+iframe.pdf{width:100%;height:55vh;border:1px solid #2b2b31;background:#16161a}
 form.filters{display:flex;gap:.5rem;margin-bottom:.6rem}
 form.filters input{flex:1}
 @media (max-width:60rem){
  .layout{grid-template-columns:1fr;height:auto}
- .col{border-right:none;border-bottom:1px solid #2a2a2a;overflow:visible}
+ .col{border-right:none;border-bottom:1px solid #2b2b31;overflow:visible}
 }
 """
 
